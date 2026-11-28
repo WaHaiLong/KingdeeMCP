@@ -1963,8 +1963,41 @@ FORM_CATALOG = {
 # 通用工具函数
 # ─────────────────────────────────────────────
 
+def _base_url() -> str:
+    """规范化 KINGDEE_SERVER_URL：金蝶 WebAPI 端点都在 /k3cloud/ 之下。
+
+    用户常把地址配成 ``http://host`` 或 ``http://host/``（漏了 /k3cloud/），
+    此时登录请求会打到 ``http://host/Kingdee.BOS...ValidateUser.common.kdsvc`` 得到 404。
+    这里在缺少 /k3cloud 后缀时自动补上；已含（大小写不限）则原样保留。
+    """
+    base = SERVER_URL.strip().rstrip("/")
+    if not base.lower().endswith("/k3cloud"):
+        base += "/k3cloud"
+    return base
+
+
 def _url(ep_key: str) -> str:
-    return SERVER_URL.rstrip("/") + "/" + _EP[ep_key]
+    return _base_url() + "/" + _EP[ep_key]
+
+
+def _extract_login_session(data: Any, resp: "httpx.Response") -> Optional[str]:
+    """从 ValidateUser 响应里取 SessionId。
+
+    不同版本的金蝶返回位置不同：优先 ``KDSVCSessionId``，其次 ``Context.SessionId``，
+    最后退回到响应 Set-Cookie 里的 ``kdservice-sessionid``。都没有则返回 None。
+    """
+    if isinstance(data, dict):
+        sid = data.get("KDSVCSessionId")
+        if sid:
+            return str(sid)
+        ctx = data.get("Context")
+        if isinstance(ctx, dict) and ctx.get("SessionId"):
+            return str(ctx["SessionId"])
+    try:
+        cookie_sid = resp.cookies.get("kdservice-sessionid")
+    except Exception:  # pragma: no cover - 防御性
+        cookie_sid = None
+    return cookie_sid or None
 
 
 async def _login() -> str:
@@ -1994,9 +2027,23 @@ async def _login() -> str:
         data = _safe_json(resp)
         if isinstance(data, dict) and data.get("kd_error"):
             raise RuntimeError(f"金蝶登录失败(非JSON响应): {data.get('message')}")
-        if data.get("LoginResultType") != 1:
-            raise RuntimeError(f"金蝶登录失败: {data.get('Message', '未知错误')}")
-        _session_id = data["KDSVCSessionId"]
+        if not isinstance(data, dict):
+            raise RuntimeError(f"金蝶登录失败: 响应格式异常 {str(data)[:200]}")
+        # LoginResultType == 1 为标准成功；部分版本/账号（如触发密码策略提示）
+        # 返回其他值但 IsSuccessByAPI=true，会话同样有效，也应视为成功。
+        result_type = data.get("LoginResultType")
+        if result_type != 1 and data.get("IsSuccessByAPI") is not True:
+            raise RuntimeError(
+                f"金蝶登录失败(LoginResultType={result_type}): "
+                f"{data.get('Message') or '未知错误'}"
+            )
+        sid = _extract_login_session(data, resp)
+        if not sid:
+            raise RuntimeError(
+                "金蝶登录响应未包含 SessionId（KDSVCSessionId / Context.SessionId / "
+                "kdservice-sessionid Cookie 均为空）"
+            )
+        _session_id = sid
         return _session_id
 
 
@@ -8184,6 +8231,7 @@ def _run_check() -> int:
         return 1
 
     print(f"[INFO] 服务器: {SERVER_URL}")
+    print(f"[INFO] 登录地址: {_url('login_user')}")
     print(f"[INFO] 账套: {ACCT_ID}  用户: {USERNAME}  登录方式: 账号密码(ValidateUser)")
     print("[INFO] 正在尝试登录金蝶...")
     try:

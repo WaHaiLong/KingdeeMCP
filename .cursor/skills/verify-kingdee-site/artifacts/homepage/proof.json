@@ -1,0 +1,8 @@
+{
+  "feature": "homepage-install",
+  "url": "http://127.0.0.1:41731/index.html",
+  "status": 200,
+  "missing": [],
+  "saw_install_command": true,
+  "saw_customer_field": true
+}

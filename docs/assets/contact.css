@@ -1,0 +1,126 @@
+/* ============================================================
+   Kingdee MCP 官网 - 统一"联系作者"组件样式（浅色主题）
+   依赖 theme.css 的设计变量；与站点风格一致
+   ============================================================ */
+
+/* ---- 顶部导航：联系按钮（主色实心，第一眼可见）---- */
+.nav-contact-btn {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 8px 12px;
+  background: transparent; color: var(--text, #14161c) !important;
+  border: 1px solid var(--border-strong, #cdd3dc); border-radius: 8px;
+  font-size: .9rem; font-weight: 600; text-decoration: none; white-space: nowrap;
+  cursor: pointer; font-family: inherit;
+}
+.nav-contact-btn:hover {
+  background: var(--surface-light, #eef1f6); color: var(--text, #14161c) !important;
+}
+.nav-contact-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+
+/* ---- 右下角悬浮球（全站常驻）---- */
+.contact-fab {
+  position: fixed; right: 24px; bottom: 24px; z-index: 9998;
+  display: flex; align-items: center; gap: 9px;
+  padding: 10px 14px;
+  background: var(--text, #14161c);
+  color: #fff; border: none; border-radius: 8px;
+  font-family: inherit; font-size: .85rem; font-weight: 600; cursor: pointer;
+}
+.contact-fab:hover { background: #000; }
+.contact-fab svg { width: 18px; height: 18px; }
+.contact-fab .fab-pulse { display: none; }
+
+/* ---- 展开的联系卡 ---- */
+.contact-panel {
+  position: fixed; right: 24px; bottom: 84px; z-index: 9999;
+  width: 320px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #e3e7ed);
+  border-radius: 16px;
+  box-shadow: 0 20px 55px rgba(20, 22, 28, .16);
+  padding: 22px;
+  opacity: 0; visibility: hidden;
+  transform: translateY(12px) scale(.98); transform-origin: bottom right;
+  transition: opacity .22s ease, transform .22s ease, visibility .22s;
+}
+.contact-panel.open { opacity: 1; visibility: visible; transform: translateY(0) scale(1); }
+
+.cp-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 18px; }
+.cp-title { font-size: 1.15rem; font-weight: 700; color: var(--text, #14161c); line-height: 1.3; }
+.cp-subtitle { font-size: .8rem; color: var(--text-muted, #5b616e); margin-top: 4px; }
+.cp-close {
+  background: none; border: none; color: var(--text-muted, #5b616e);
+  font-size: 1.5rem; line-height: 1; cursor: pointer; padding: 0 2px; transition: color .2s;
+}
+.cp-close:hover { color: var(--text, #14161c); }
+
+.cp-row {
+  display: flex; align-items: center; gap: 12px;
+  padding: 12px; background: var(--surface-light, #eef1f6);
+  border: 1px solid var(--border, #e3e7ed); border-radius: 10px; margin-bottom: 10px;
+}
+.cp-row-icon {
+  width: 36px; height: 36px; flex-shrink: 0; border-radius: 9px;
+  display: flex; align-items: center; justify-content: center;
+  background: var(--primary-tint, #eff4ff); color: var(--primary, #2563eb);
+}
+.cp-row-icon svg { width: 19px; height: 19px; }
+.cp-row-icon.mail { background: rgba(5, 150, 105, .1); color: var(--success, #059669); }
+.cp-row-body { flex: 1; min-width: 0; }
+.cp-row-label { font-size: .75rem; color: var(--text-muted, #5b616e); margin-bottom: 2px; }
+.cp-row-value {
+  font-size: .92rem; font-weight: 700; color: var(--text, #14161c);
+  font-family: var(--font-mono, monospace); word-break: break-all;
+}
+.cp-copy {
+  flex-shrink: 0; width: 32px; height: 32px;
+  display: inline-flex; align-items: center; justify-content: center;
+  padding: 0; background: var(--surface, #fff);
+  border: 1px solid var(--border-strong, #cdd3dc); border-radius: 6px;
+  color: var(--text-muted, #5b616e); cursor: pointer; font-family: inherit; transition: all .2s;
+}
+.cp-copy svg { width: 15px; height: 15px; }
+.cp-copy:hover { color: #fff; border-color: var(--primary, #2563eb); background: var(--primary, #2563eb); }
+.cp-copy.copied { color: #fff; border-color: var(--success, #059669); background: var(--success, #059669); }
+
+.cp-actions { display: flex; gap: 10px; margin-top: 16px; }
+.cp-action {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  padding: 10px 12px; border-radius: 8px; font-size: .85rem; font-weight: 600;
+  text-decoration: none; cursor: pointer; font-family: inherit; transition: all .2s;
+}
+.cp-action svg { width: 15px; height: 15px; }
+.cp-action.primary { background: var(--primary, #2563eb); color: #fff; border: 1px solid var(--primary, #2563eb); }
+.cp-action.primary:hover { background: var(--primary-dark, #1d4ed8); }
+.cp-action.ghost { background: var(--surface, #fff); color: var(--text, #14161c); border: 1px solid var(--border-strong, #cdd3dc); }
+.cp-action.ghost:hover { background: var(--surface-light, #eef1f6); border-color: var(--primary, #2563eb); color: var(--primary, #2563eb); }
+
+.cp-feedback {
+  display: flex; align-items: center; justify-content: center; gap: 7px;
+  margin-top: 12px; padding: 10px;
+  background: var(--primary-tint, #eff4ff);
+  border: 1px dashed rgba(37, 99, 235, .35); border-radius: 8px;
+  color: var(--primary-dark, #1d4ed8); font-size: .8rem; font-weight: 600; transition: all .2s;
+}
+.cp-feedback:hover { background: #dfeaff; border-style: solid; }
+.cp-feedback svg { width: 15px; height: 15px; flex-shrink: 0; }
+
+.cp-foot {
+  margin-top: 12px; padding-top: 10px;
+  border-top: 1px solid var(--border, #e3e7ed);
+  font-size: .75rem; color: var(--text-muted, #5b616e); text-align: center;
+}
+
+@media (max-width: 1100px) {
+  .nav-contact-btn { padding: 8px; }
+  .nav-contact-btn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+}
+@media (max-width: 768px) {
+  body { padding-bottom: 72px; }
+  .contact-fab {
+    right: 16px; bottom: 16px; padding: 12px;
+    border-radius: 8px; gap: 0;
+  }
+  .contact-fab .fab-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .contact-panel { right: 16px; left: 16px; bottom: 74px; width: auto; }
+}

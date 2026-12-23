@@ -145,3 +145,32 @@
   2. `BILL_TEMPLATES["SAL_Quotation"]` 补上 `FQUOTATIONFIN: {"FSettleCurrId": {"FNumber": "PRE001"}}`，并**放在 `FQUOTATIONENTRY` 之前**，`get_bill_template` 现在直接给出正确顺序的骨架（结算币别默认 PRE001 人民币）。
 - **实测**：修复后 `kingdee_save_bill` 成功创建销售报价单 **`XSBJD0011`（FID 100024，26 行）**，客户=金蝶东方集团(CUST0001)，26 个电子料（1.02.001.0007.00006~.00031），单价/含税单价占位 0.01、税率 13%、销售组织 100、币别 PRE001。状态：草稿。
 - **注意**：改的是 `server.py` 源码，**当前在跑的连接器仍是旧代码**，需重启/重新信任 kingdee 连接器才能让排序修复与模板生效。
+
+---
+
+## 2026-12-07
+
+### 1. Issue #41：AD 域账号认证适配（方案已给，待落地）
+- **来源**：GitHub Issue #41（官网留言板，2026-11-30，署名「诺为」）：「公司的账号都是域账号认证，服务器也是域成员。」0 评论 / Backlog / 无标签。
+- **金蝶端事实（官方文档确认）**：星空**私有云**支持「域用户身份」认证——数据中心启用该认证方式 → 给用户设置认证方式 → 用户「个人信息-域用户」字段按规则填写 → 登录时用户名填与该字段**完全一致**的值、密码填**域密码**。应用服务器在域可只填域用户名；不在域必须填 `域名\域用户名`。公有云不支持。来源：https://developer.kingdee.com/questions/8316/answers/11816
+- **仍未确认（关键）**：公开资料未说明 WebAPI `AuthService.ValidateUser(acctID, user, pwd, lcid)` 是否走「域用户身份」认证链。必须先现场探测 `user` / `DOMAIN\user` / `user@domain` 三种写法，不能凭猜测改代码。
+- **MCP 侧现状**：`server.py:1657-1695` 把 `KINGDEE_USERNAME` 原样塞进 `parameters`，本身不清洗、不拦截 `DOMAIN\user`；但 `1673` 行算了 `_lcid`，`1679` 行 payload 却仍用全局 `LCID`（小 bug）。
+- **建议修复（P1）**：新增 `KINGDEE_AUTH_MODE=domain` + `KINGDEE_DOMAIN`，加 `_normalize_username()` 按官方规则拼 `DOMAIN\user`；改用 `_lcid`；域模式登录失败时给三条排查提示；README 补域账号配置示例。
+- **不建议**：LDAP 预校验后改用集成账号执行 WebAPI——会丢掉真实用户的数据权限，违背 README:148 的设计原则。
+
+### 2. 【已实施 + 本机实测】域账号适配落地（Issue #41）
+- **代码改动**：
+  - `server.py:590-591` 新增 `KINGDEE_AUTH_MODE`（默认 `password`）/ `KINGDEE_DOMAIN`；
+  - `server.py` 在 `_env_cfg()` 后新增 `_normalize_username()`：domain 模式且用户名未含 `\` / `@` / `/` 时拼成 `DOMAIN\user`；
+  - `_login()` 用 `_normalize_username()` 处理用户名，并把 payload 第 4 参从模块级 `LCID` 改为运行时 `_lcid`（顺手修 bug）；登录失败时 domain 模式附三条排查提示；
+  - `README.md` 环境变量表 + 「AD 域账号（域用户身份）配置」章节补官方四步配置与示例；
+  - 新增 `tests/test_domain_auth.py`，11 个用例通过（拼接规则 8 + 登录 payload 3）。
+- **本机实测（2026-12-07，账套 `6b069dac28ab41`，localhost/k3cloud，9.2.0.20260918，demo/******）**：
+  | 场景 | 实际发送的 username | 结果 |
+  |---|---|---|
+  | password 基线 | `demo` | 登录成功（零回归） |
+  | domain + `KINGDEE_DOMAIN=WCL` | `WCL\demo` | 「用户名或密码错误」——**非格式错误** |
+  | domain + `demo@WCL` | `demo@WCL` | 「用户名或密码错误」——**非格式错误** |
+  | domain + 无域名 | `demo` | 登录成功 |
+- **关键结论（修正此前"未确认"）**：WebAPI `ValidateUser` **接受 `DOMAIN\user` / `user@domain` 格式**，不会报格式错误，而是进入正常用户查找流程。是否能登录取决于金蝶端是否按官方指南启用「域用户身份」并给该用户绑定了格式一致的域用户。本机 `USERDOMAIN=COMPUTERNAME=WCL` 是单机工作组、非 AD 域，故无法进一步验证真实域密码登录。
+- **另一坑（环境层，非代码）**：`mcp.json` 里的 `192.168.1.77` / 账套 `6979ac7e5959f4` 当前登录被挡——业务数据中心 9.1.0.20251121 低于产品 9.2.0.20260918，任何用户名写法都返回同一错误；本机另有一套 9.2 账套可用。

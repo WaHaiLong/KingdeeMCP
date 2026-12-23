@@ -1,0 +1,531 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kingdee MCP Server - 让 AI 直接操作金蝶云星空</title>
+  <meta name="description" content="金蝶云星空 MCP Server，让 AI 直接操作金蝶 ERP。98 个工具覆盖 13 大业务域，支持 Claude、Cursor、WorkBuddy 等所有 MCP 客户端。">
+  <meta name="keywords" content="金蝶MCP,金蝶云星空,MCP Server,金蝶AI,金蝶ERP自动化,Kingdee MCP,AI操作金蝶,金蝶API,Claude金蝶,金蝶智能助手">
+  <meta name="robots" content="index, follow">
+  <link rel="alternate" hreflang="zh-CN" href="https://wahailong.github.io/KingdeeMCP/">
+  <link rel="canonical" href="https://wahailong.github.io/KingdeeMCP/">
+  <meta name="theme-color" content="#F5F7FA">
+
+  <!-- Open Graph / 社交分享 -->
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://wahailong.github.io/KingdeeMCP/">
+  <meta property="og:title" content="Kingdee MCP Server - 让 AI 直接操作金蝶云星空">
+  <meta property="og:description" content="金蝶云星空 MCP Server，让 AI 直接操作金蝶 ERP。98 个工具覆盖 13 大业务域，支持 Claude、Cursor、WorkBuddy 等所有 MCP 客户端。">
+  <meta property="og:site_name" content="Kingdee MCP">
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Kingdee MCP Server - 让 AI 直接操作金蝶云星空">
+  <meta name="twitter:description" content="金蝶云星空 MCP Server，让 AI 直接操作金蝶 ERP。98 个工具覆盖 13 大业务域，支持 Claude、Cursor、WorkBuddy 等所有 MCP 客户端。">
+  <meta property="og:image" content="https://wahailong.github.io/KingdeeMCP/assets/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Kingdee MCP Server - 让 AI 直接操作金蝶云星空 ERP">
+  <meta property="og:locale" content="zh_CN">
+  <meta name="twitter:image" content="https://wahailong.github.io/KingdeeMCP/assets/og-image.png">
+
+  <!-- 结构化数据 -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://wahailong.github.io/KingdeeMCP/#software",
+      "name": "Kingdee MCP Server",
+      "description": "让 AI 直接操作金蝶云星空 ERP 的开源 MCP Server，基于 Python + FastMCP，提供 98 个工具覆盖 13 大业务域",
+      "url": "https://wahailong.github.io/KingdeeMCP/",
+      "applicationCategory": "BusinessApplication",
+      "applicationSubCategory": "ERP 自动化 / MCP Server",
+      "operatingSystem": "Windows, macOS, Linux",
+      "softwareVersion": "0.2.1",
+      "inLanguage": "zh-CN",
+      "isAccessibleForFree": true,
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "CNY"
+      },
+      "author": {
+        "@type": "Person",
+        "name": "WaHaiLong",
+        "url": "https://github.com/WaHaiLong"
+      },
+      "codeRepository": "https://github.com/WaHaiLong/KingdeeMCP",
+      "license": "https://opensource.org/licenses/MIT",
+      "keywords": "金蝶MCP,金蝶云星空,MCP Server,金蝶AI,金蝶ERP自动化,Kingdee MCP,Claude金蝶"
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://wahailong.github.io/KingdeeMCP/#website",
+      "name": "Kingdee MCP Server 官网",
+      "url": "https://wahailong.github.io/KingdeeMCP/",
+      "inLanguage": "zh-CN",
+      "publisher": {
+        "@id": "https://wahailong.github.io/KingdeeMCP/#software"
+      }
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://wahailong.github.io/KingdeeMCP/#webpage",
+      "url": "https://wahailong.github.io/KingdeeMCP/",
+      "name": "首页 - 让 AI 直接操作金蝶云星空 ERP",
+      "isPartOf": {
+        "@id": "https://wahailong.github.io/KingdeeMCP/#website"
+      },
+      "about": {
+        "@id": "https://wahailong.github.io/KingdeeMCP/#software"
+      },
+      "inLanguage": "zh-CN"
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://wahailong.github.io/KingdeeMCP/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "首页",
+          "item": "https://wahailong.github.io/KingdeeMCP/"
+        }
+      ]
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://wahailong.github.io/KingdeeMCP/#faq",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "提示认证失败怎么办？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "检查金蝶账号与密码(KINGDEE_PASSWORD)是否正确，该账号是否有对应模块的操作权限。建议先在金蝶后台测试 API 是否正常。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "连接超时怎么解决？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "检查 KINGDEE_SERVER_URL 是否正确（需要包含 /k3cloud/ 后缀），确保服务器在同一局域网内或已开启外网访问。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "查询结果为空是怎么回事？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "检查 filter_string 过滤条件语法。金蝶使用类 SQL 语法，例如：FDocumentStatus = 'C' 表示已审核状态。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "支持金蝶云星空公有云吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "目前主要测试环境为私有云。公有云用户可能需要调整认证方式和 API 地址。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "如何添加自定义业务逻辑？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "已安装的包不要直接改。扩展请 fork 仓库，在 server.py 里增加 @mcp.tool()；也可以到留言板写下需求。"
+          }
+        }
+      ]
+    }
+  ]
+}
+  </script>
+  <link rel="stylesheet" href="assets/contact.css">
+  <link rel="stylesheet" href="assets/theme.css">
+  <!-- Google Analytics 4 -->
+  <script async src="https://www.googletagmanager.com/gtag/js?id=G-K3TPCJB1Z8"></script>
+  <script>
+    window.dataLayer = window.dataLayer || [];
+    function gtag(){dataLayer.push(arguments);}
+    gtag('js', new Date());
+    gtag('config', 'G-K3TPCJB1Z8');
+  </script>
+</head>
+<body>
+  <header>
+    <div class="container">
+      <nav>
+        <a href="#" class="logo">
+          <svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect width="32" height="32" rx="8" fill="#2563eb"/>
+            <path d="M8 16L14 22L24 10" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Kingdee MCP
+        </a>
+        <ul class="nav-links">
+          <li><a href="#features">能力</a></li>
+          <li><a href="tools.html">工具</a></li>
+          <li><a href="#install">安装</a></li>
+          <li><a href="#examples">示例</a></li>
+          <li><a href="changelog.html">更新</a></li>
+        </ul>
+        <a href="https://github.com/WaHaiLong/KingdeeMCP" class="github-btn" target="_blank">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+            <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+          </svg>
+          GitHub
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">金蝶云星空 · 开源 MCP Server</p>
+          <h1>让 AI 直接操作金蝶云星空</h1>
+          <p class="lede">查询采购、销售、库存和生产单据，保存草稿，提交并审核，再下推到下一张单。Claude Desktop、Cursor、WorkBuddy 以及其它 MCP 客户端都能接。登录用金蝶账号密码，配置留在你自己的电脑上。</p>
+          <div class="hero-buttons">
+            <a href="#install" class="btn btn-primary">安装</a>
+            <a href="tools.html" class="btn btn-secondary">工具列表</a>
+          </div>
+          <p class="meta-links">
+            <a href="https://pypi.org/project/kingdee-mcp/" target="_blank" rel="noopener">PyPI</a>
+            <a href="https://github.com/WaHaiLong/KingdeeMCP" target="_blank" rel="noopener">源码</a>
+            <a href="https://github.com/WaHaiLong/KingdeeMCP/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a>
+            <span>98 个工具 · 13 个业务域 · Python 3.10+</span>
+          </p>
+        </div>
+        <div class="hero-side">
+          <div class="quick-install">
+            <div class="quick-install-label">客户端启动</div>
+            <div class="install-box">
+              <code>uvx kingdee-mcp</code>
+              <button class="copy-btn" onclick="copyInstall(this)">复制</button>
+            </div>
+          </div>
+          <p class="client-line">也支持 Windsurf、Cline、Continue。用 OpenClaw 时，可以在微信、WhatsApp、Telegram 里调用同一套工具。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="features">
+      <div class="container">
+        <div class="section-header">
+          <h2>能做的事</h2>
+          <p>按金蝶里原有的单据流转来，不另起一套业务。</p>
+        </div>
+        <div class="work-list">
+          <article>
+            <h3>查询</h3>
+            <p>采购订单、销售订单、即时库存、物料和往来单位。过滤条件用金蝶字段，已审核写成 <code>FDocumentStatus = 'C'</code>。</p>
+          </article>
+          <article>
+            <h3>保存、提交、审核</h3>
+            <p>保存只生成草稿。提交后待审核，审核后才生效。反审核要单据内码，不是单据编号。建议专用账号，先在测试账套试。</p>
+          </article>
+          <article>
+            <h3>下推和报表</h3>
+            <p>采购入库、生产领料、调拨可以下推。科目余额等简单账表可以查。明细账、多账簿这类复杂账表，金蝶接口本身不支持。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="installation">
+      <div class="container">
+        <div class="section-header">
+          <h2>安装</h2>
+          <p>客户端用 uvx 启动。不用 uv 时，可以改成本机的 kingdee-mcp 命令。</p>
+        </div>
+        <div class="install-steps">
+          <div class="install-step">
+            <div class="step-number">1</div>
+            <div class="step-content">
+              <h3>准备运行环境</h3>
+              <p>需要 Python 3.10+。安装 <a href="https://docs.astral.sh/uv/" target="_blank" rel="noopener">uv</a> 后，客户端用 <code>uvx</code> 按需拉取，不必先执行 pip。</p>
+              <div class="code-wrapper">
+                <pre><code>uvx kingdee-mcp</code></pre>
+                <button class="code-copy-btn" onclick="copyCode(this)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  复制
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class="install-step">
+            <div class="step-number">2</div>
+            <div class="step-content">
+            <h3>准备金蝶账号</h3>
+            <p>准备一个金蝶云星空账号（建议专用集成账号，不要用 Administrator）。</p>
+            <p>本服务采用<strong>账号密码(ValidateUser)</strong>登录，<strong>无需</strong>在「第三方系统登录授权」中创建应用、也无需 AppID / AppSecret，只要该账号有对应模块的操作权限即可。</p>
+            </div>
+          </div>
+          <div class="install-step">
+            <div class="step-number">3</div>
+            <div class="step-content">
+              <h3>配置 MCP 客户端</h3>
+              <p>在 MCP 客户端配置里加入下面这段。不用 uv 时，先执行 <code>pip install kingdee-mcp</code>，把 <code>command</code> 改成 <code>kingdee-mcp</code>，并删掉 <code>args</code>。</p>
+              <div class="code-wrapper">
+                <pre><code>{
+  "mcpServers": {
+    "kingdee": {
+      "command": "uvx",
+      "args": ["kingdee-mcp"],
+      "env": {
+        "KINGDEE_SERVER_URL": "http://your-server/k3cloud/",
+        "KINGDEE_ACCT_ID": "your_acct_id",
+        "KINGDEE_USERNAME": "金蝶账号",
+        "KINGDEE_PASSWORD": "金蝶账号密码"
+      }
+    }
+  }
+}</code></pre>
+                <button class="code-copy-btn" onclick="copyCode(this)">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  复制
+                </button>
+              </div>
+              <p style="margin-top: 16px; font-size: 0.9rem; color: var(--text-muted);">
+                <strong>配置文件位置：</strong><br>
+                Claude Desktop (Win): <code>%APPDATA%\Claude\claude_desktop_config.json</code><br>
+                Claude Desktop (Mac): <code>~/Library/Application Support/Claude/claude_desktop_config.json</code><br>
+                Cursor: Settings → MCP → Add Server<br>
+                Claude Code CLI: <code>~/.claude/settings.json</code>
+              </p>
+            </div>
+          </div>
+          <div class="install-step">
+            <div class="step-number">4</div>
+            <div class="step-content">
+              <h3>重启客户端</h3>
+              <p>完成配置后，重启你的 MCP 客户端即可开始使用。</p>
+            </div>
+          </div>
+          <div class="config-note">
+            <h4>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                <polyline points="22,4 12,14.01 9,11.01"/>
+              </svg>
+              安全提示
+            </h4>
+            <p>账号密码写在这份客户端 JSON 里。不要把配置提交到仓库，也不要发到聊天记录。保存、审核、反审核会改账套数据，先在测试账套验证。</p>
+          </div>
+          <p class="aside-link">WorkBuddy 的配置文件和重新信任步骤见 <a href="workbuddy.html">WorkBuddy 接入说明</a>。</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="examples" class="examples">
+      <div class="container">
+        <div class="section-header">
+          <h2>示例</h2>
+          <p>上一行是你对 AI 说的话，下面是它应调用的工具和参数。</p>
+        </div>
+        <div class="examples-grid">
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type query">查询</span>
+              <span class="example-prompt">查询最近20条已审核的采购订单</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_query_purchase_orders(
+  top: 20,
+  filter_string: "FDocumentStatus = 'C'",
+  order_by: "FDate DESC"
+)</code></pre>
+            </div>
+          </div>
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type query">查询</span>
+              <span class="example-prompt">查一下物料编码 MAT001 的即时库存</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_query_inventory(
+  filter_string: "FMaterialNumber = 'MAT001'"
+)</code></pre>
+            </div>
+          </div>
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type query">查询</span>
+              <span class="example-prompt">查询客户编码 C001 的所有销售订单</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_query_sale_orders(
+  filter_string: "FCustId.FNumber='C001'"
+)</code></pre>
+            </div>
+          </div>
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type action">操作</span>
+              <span class="example-prompt">帮我新建一张采购订单</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_save_bill(
+  form_id: "PUR_PurchaseOrder",
+  model: {
+    FBillTypeID: { FNumber: "CGDD01_SYS" },
+    FPurchaseOrgId: { FNumber: "100" },
+    FBusinessType: { FNumber: "CG" },
+    FSupplierId: { FNumber: "S001" },
+    FPOOrderEntry: [
+      {
+        FMaterialId: { FNumber: "MAT001" },
+        FUnitID: { FNumber: "Pcs" },
+        FQty: 100,
+        FTaxPrice: 10.5
+      }
+    ]
+  }
+)</code></pre>
+            </div>
+          </div>
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type action">操作</span>
+              <span class="example-prompt">审核这几张采购入库单</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_audit_bills(
+  form_id: "STK_Instock",
+  bill_ids: ["12345", "12346"]
+)</code></pre>
+            </div>
+          </div>
+          <div class="example-card">
+            <div class="example-header">
+              <span class="example-type action">操作</span>
+              <span class="example-prompt">反审核内码 100234 的销售订单</span>
+            </div>
+            <div class="example-body">
+              <pre><code>kingdee_unaudit_bills(
+  form_id: "SAL_SaleOrder",
+  bill_ids: ["100234"]
+)</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="faq">
+      <div class="container">
+        <div class="section-header">
+          <h2>常见问题</h2>
+          <p>认证、地址、过滤条件，以及这份服务目前测过的环境。</p>
+        </div>
+        <div class="faq-list">
+          <div class="faq-item">
+            <div class="faq-question">Q: 提示认证失败怎么办？</div>
+            <div class="faq-answer">检查金蝶账号与密码(KINGDEE_PASSWORD)是否正确，该账号是否有对应模块的操作权限。建议先在金蝶后台测试 API 是否正常。</div>
+          </div>
+          <div class="faq-item">
+            <div class="faq-question">Q: 连接超时怎么解决？</div>
+            <div class="faq-answer">检查 KINGDEE_SERVER_URL 是否正确（需要包含 /k3cloud/ 后缀），确保服务器在同一局域网内或已开启外网访问。</div>
+          </div>
+          <div class="faq-item">
+            <div class="faq-question">Q: 查询结果为空是怎么回事？</div>
+            <div class="faq-answer">检查 filter_string 过滤条件语法。金蝶使用类 SQL 语法，例如：<code>FDocumentStatus = 'C'</code> 表示已审核状态。</div>
+          </div>
+          <div class="faq-item">
+            <div class="faq-question">Q: 支持金蝶云星空公有云吗？</div>
+            <div class="faq-answer">目前主要测试环境为私有云。公有云用户可能需要调整认证方式和 API 地址。</div>
+          </div>
+          <div class="faq-item">
+            <div class="faq-question">Q: 如何添加自定义业务逻辑？</div>
+            <div class="faq-answer">已安装的包不要直接改。扩展请 fork 仓库，在 server.py 里增加 @mcp.tool()；也可以到留言板写下需求。</div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container">
+      <div class="footer-links">
+        <a href="https://github.com/WaHaiLong/KingdeeMCP" target="_blank">GitHub</a>
+        <a href="https://modelcontextprotocol.io/" target="_blank">MCP 文档</a>
+        <a href="https://www.kingdee.com/" target="_blank">金蝶官网</a>
+      </div>
+      <p class="footer-copy">Kingdee MCP Server - 支持所有 MCP 兼容客户端</p>
+      <p class="footer-copy">联系方式：QQ 1724349716 ｜ 邮箱 <a href="mailto:1724349716@qq.com">1724349716@qq.com</a></p>
+      <div class="footer-links" style="margin-top:12px;">
+        <a href="tools.html">工具列表</a>
+        <a href="changelog.html">更新日志</a>
+        <a href="workbuddy.html">在 WorkBuddy 中使用</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    // Smooth scroll for anchor links
+    document.querySelectorAll('a[href^="#"]').forEach(anchor => {
+      anchor.addEventListener('click', function (e) {
+        e.preventDefault();
+        const target = document.querySelector(this.getAttribute('href'));
+        if (target) {
+          target.scrollIntoView({
+            behavior: 'smooth',
+            block: 'start'
+          });
+        }
+      });
+    });
+
+    // Copy install command
+    function copyInstall(btn) {
+      const text = 'uvx kingdee-mcp';
+      navigator.clipboard.writeText(text).then(() => {
+        btn.classList.add('copied');
+        btn.innerHTML = `
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="20,6 9,17 4,12"/>
+          </svg>
+          已复制
+        `;
+        setTimeout(() => {
+          btn.classList.remove('copied');
+          btn.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2"/>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+            </svg>
+            复制
+          `;
+        }, 2000);
+      });
+    }
+
+    // Copy code block
+    function copyCode(btn) {
+      const codeBlock = btn.parentElement.querySelector('code');
+      const text = codeBlock.textContent;
+      navigator.clipboard.writeText(text).then(() => {
+        btn.classList.add('copied');
+        btn.innerHTML = `
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20,6 9,17 4,12"/></svg>
+          已复制
+        `;
+        setTimeout(() => {
+          btn.classList.remove('copied');
+          btn.innerHTML = `
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            复制
+          `;
+        }, 2000);
+      });
+    }
+  </script>
+  <!-- 统一联系组件：顶部按钮 + 右下角悬浮卡 -->
+  <script src="assets/contact.js"></script>
+</body>
+</html>

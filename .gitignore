@@ -47,3 +47,12 @@ temp_crud/
 
 # WorkBuddy project memory (internal, not for open source)
 .workbuddy/
+
+# Local issue/PR report scratch files
+report_*.md
+issues_*.json
+issues_*.txt
+prs_*.json
+prs_*.txt
+gh_err.txt
+customer-requirements-*.md

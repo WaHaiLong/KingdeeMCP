@@ -150,6 +150,10 @@
         </div>
         <div class="faq-list">
           <div class="faq-item">
+            <div class="faq-question">2026-12-23 · 0.2.5 业务型 MCP：确定性创建凭证 + 域账号认证</div>
+            <div class="faq-answer">新增 kingdee_create_voucher（业务语义创建总账凭证，自动完成字段映射、核算维度解析、借贷平衡校验与会计期间推导），引入 BusinessBuilder 框架与元数据编译器；支持 AD 域账号登录（KINGDEE_AUTH_MODE=domain）；FORM_CATALOG 补齐客户 6 大模块 145 个业务对象（共 102 个工具）。</div>
+          </div>
+          <div class="faq-item">
             <div class="faq-question">2026-08-05 · 0.2.1 发布 + 报表查询打通</div>
             <div class="faq-answer">财务报表查询经实测打通：科目余额表、试算平衡表、账龄分析表等通过金蝶专用报表接口 GetSysReportData 正常出数；改用账号密码(ValidateUser)登录的原因说明已订正（以真实用户身份执行、携带自身业务权限）；并通过 PyPI 可信发布(OIDC)免 token 发布 0.2.1。</div>
           </div>

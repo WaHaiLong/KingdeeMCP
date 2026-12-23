@@ -4,7 +4,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-> 当前 PyPI 版本：`0.2.4`（见 `pyproject.toml`）。本文件按功能里程碑汇总。自 `v0.2.2` 起改为打 git tag 触发自动发布。
+> 当前 PyPI 版本：`0.2.5`（见 `pyproject.toml`）。本文件按功能里程碑汇总。自 `v0.2.2` 起改为打 git tag 触发自动发布。
+
+---
+
+## [0.2.5] - 2026-12-23
+
+### Added（新增）
+
+- **确定性创建总账凭证工具 `kingdee_create_voucher`**：调用方只需用业务语言描述分录（科目编码、借贷金额、摘要、核算维度如 `{"supplier": "供应商A"}`），MCP 内部自动完成 FDEBIT/FCREDIT/FDC 字段映射、核算维度解析（科目维度方案 → Flex 位 → FID，失败时降级速查表）、借贷平衡校验、会计期间推导、Validate → Save → 反查全链路，调用方无需了解任何金蝶内部字段名。
+- **业务型 Builder 框架 `kingdee_mcp.builders`**：`BusinessBuilder` 抽象基类 + `VoucherBuilder` / `PurchaseOrderBuilder` 参考实现 + `DimensionResolver` 动态核算维度解析。
+- **元数据编译器 `kingdee_mcp.metadata`**：从真实 K3 元数据自动生成 `BusinessSchema`。
+- **AD 域账号认证**：新增 `KINGDEE_AUTH_MODE=domain` 与 `KINGDEE_DOMAIN`，按金蝶「域用户身份」官方规则自动拼接 `DOMAIN\username`，登录失败时给出排查提示。
+- **业务对象目录扩充**：`FORM_CATALOG` 补齐客户 6 大模块（凭证/应收/应付/出纳/票据/费用报销）145 个业务对象及 19 个 MRP/计划对象（共 211 条），FormId 以金蝶 ApiDoc 权威值为准，并修正 5 个旧值。
+- **凭证错误模式**：`KNOWN_ERROR_PATTERNS` 新增借贷不平衡、分录不合法、必录维度缺失、现金流量项目等 4 条，错误条目统一附带 `reason` / `suggestion`。
+
+### Fixed（修复）
+
+- `kingdee_validate_bill` 增加服务端 `Validate` 调用与 GL 凭证本地业务校验（FDetailID 缺失、借贷不平），在保存前拦截运行期错误。
+- `_parse_kingdee_errors` 与远端中文化 / `field_zh` 能力合并，错误信息同时保留原文与中文对照。
+
+### Chore
+
+- 仓库内网地址、账套 ID、数据库名与公司名称脱敏为占位符。
 
 ---
 

@@ -347,6 +347,11 @@ KNOWN_ERROR_PATTERNS: List[tuple[str, str, str]] = [
     ("已审核",     "单据已审核，不允许再次提交/审核",                 "用 kingdee_unaudit_bills 反审核后再操作"),
     ("非草稿",     "单据非草稿状态，不允许 Submit",                   "确认单据状态后再决定下一步"),
     ("基础资料",   "外键引用不存在 (物料/客户/供应商/部门)",          "用 kingdee_query_materials / kingdee_query_partners 验证 FNumber"),
+    # 总账凭证 GL_VOUCHER（高频，且易被「静态校验」漏判，必须补）
+    ("请输入凭证数据，凭证分录不合法", "存在分录被丢弃/不合法：常见原因——金额/方向字段名写错（应为 FDEBIT/FCREDIT/FDC 字符串），或维度科目缺少合法 FDetailID", "检查每条分录 FDEBIT/FCREDIT/FDC 字段名是否正确；维度科目必须给合法 FDetailID（参考 kingdee_get_bill_template GL_VOUCHER）"),
+    ("借方金额不等于贷方金额", "借贷不平衡，或被丢弃的分录导致有效借贷合计为 0", "确认每条分录 FDEBIT/FCREDIT 已正确填写且借贷合计相等；维度科目需合法 FDetailID，否则该分录会被忽略"),
+    ("必录维度未录入或不可用", "辅助核算维度未录入（供应商/客户/部门/存货等）", "为该分录的 FDetailID 补全对应 FlexN 维度值"),
+    ("现金流量项目", "现金/银行类科目必须录入现金流量项目", "为现金/银行类分录的 FDetailID 补充现金流量项目维度"),
 ]
 
 # next-action 元数据：与 KNOWN_ERROR_PATTERNS 平行，命中 pattern 时给出建议工具
@@ -357,6 +362,10 @@ KNOWN_ERROR_NEXT_ACTIONS: dict[str, dict] = {
     "已被其他用户修改": {"tool": "kingdee_view_bill",                           "args_hint": "form_id, bill_id"},
     "关联数量":         {"tool": "kingdee_query_purchase_order_progress",       "args_hint": "源单 FBillNo"},
     "基础资料":         {"tool": "kingdee_query_materials | kingdee_query_partners", "args_hint": "FNumber"},
+    "请输入凭证数据，凭证分录不合法": {"tool": "kingdee_get_bill_template", "args_hint": "form_id=GL_VOUCHER"},
+    "借方金额不等于贷方金额":         {"tool": "kingdee_get_bill_template", "args_hint": "form_id=GL_VOUCHER"},
+    "必录维度未录入或不可用":         {"tool": "kingdee_get_bill_template", "args_hint": "form_id=GL_VOUCHER"},
+    "现金流量项目":                   {"tool": "kingdee_get_bill_template", "args_hint": "form_id=GL_VOUCHER"},
     "已审核":           {"tool": "kingdee_unaudit_bills",                       "args_hint": "form_id, bill_ids"},
     "已存在":           {"tool": "kingdee_query_bills",                         "args_hint": "form_id, FBillNo / FNumber"},
 }
@@ -412,11 +421,14 @@ def _parse_kingdee_errors(result: Any) -> list:
                 if key in seen:
                     continue
                 seen.add(key)
+                m = _match_known_pattern(msg)
                 errors.append({
                     "message": msg,
                     "detail": err.get("Dsc", ""),
                     "field": err.get("FieldName", ""),
-                    "matched": _match_known_pattern(msg),
+                    "matched": m,
+                    "reason": m["reason"] if m else "",
+                    "suggestion": m["suggestion"] if m else "",
                 })
         # Push 操作特有的 ConvertResponseStatus —— 逐行也走 pattern 匹配
         conv = rs.get("ConvertResponseStatus", [])
@@ -428,12 +440,15 @@ def _parse_kingdee_errors(result: Any) -> list:
                     if key in seen:
                         continue
                     seen.add(key)
+                    m = _match_known_pattern(msg)
                     errors.append({
                         "type": "convert",
                         "row": i,
                         "message": msg,
                         "detail": c.get("Description", ""),
-                        "matched": _match_known_pattern(msg),
+                        "matched": m,
+                        "reason": m["reason"] if m else "",
+                        "suggestion": m["suggestion"] if m else "",
                     })
     except Exception:
         pass
@@ -473,8 +488,8 @@ def _result_status(result: Any, op: str) -> dict:
     if errors:
         out["errors"] = errors
         out["tip"] = (
-            "单据操作失败，请检查 errors 列表中的 reason 和 suggestion 字段。"
-            "如需更多信息，调用 kingdee_view_bill 查看单据详情。"
+            "单据操作失败。errors 列表中 message 为金蝶原文；命中已知模式时附带 reason/suggestion 修正建议"
+            "（可用 matched.next_action_tool 自助恢复）。必要时调用 kingdee_view_bill 复查单据详情。"
         )
     if ok:
         # next_action 始终返回（None 表示流程完成）
@@ -572,6 +587,9 @@ ACCT_ID    = os.getenv("KINGDEE_ACCT_ID", "")
 USERNAME   = os.getenv("KINGDEE_USERNAME", "")
 PASSWORD   = os.getenv("KINGDEE_PASSWORD", "")   # 账号密码登录(ValidateUser)，必填，不使用第三方应用授权
 LCID       = int(os.getenv("KINGDEE_LCID", "2052"))
+# 认证方式：password=金蝶命名用户（默认）；domain=金蝶「域用户身份」（Issue #41）
+AUTH_MODE  = os.getenv("KINGDEE_AUTH_MODE", "password").strip().lower()
+DOMAIN     = os.getenv("KINGDEE_DOMAIN", "").strip()
 
 # ─────────────────────────────────────────────
 # SQL Server 探查配置（可选，从环境变量读取）
@@ -644,6 +662,7 @@ _EP = {
     "query":   "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.ExecuteBillQuery.common.kdsvc",
     "view":    "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.View.common.kdsvc",
     "save":    "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.Save.common.kdsvc",
+    "validate": "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.Validate.common.kdsvc",
     "submit":  "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.Submit.common.kdsvc",
     "audit":   "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.Audit.common.kdsvc",
     "unaudit": "Kingdee.BOS.WebApi.ServicesStub.DynamicFormService.UnAudit.common.kdsvc",
@@ -951,7 +970,7 @@ def _metadata_cache_dir() -> str:
 
 def _metadata_cache_path(form_id: str) -> str:
     """按环境(服务地址)+表单 生成缓存文件路径，避免多环境串缓存"""
-    base = os.environ.get("KINGDEE_SERVER_URL", "unknown")
+    base = _env_cfg("SERVER_URL", "unknown").rstrip("/") or "unknown"
     env_hash = hashlib.md5(base.encode("utf-8")).hexdigest()[:8]
     return os.path.join(_metadata_cache_dir(), f"{env_hash}_{form_id}.json")
 
@@ -1504,6 +1523,109 @@ FORM_CATALOG = {
         "db_tables": ("T_AR_RECEIVABLE", "T_AR_RECEIVABLEENTRY"),
     },
 
+    "GL_VOUCHER": {
+        "name": "凭证",
+        "alias": ["凭证", "记账凭证", "总账凭证", "会计凭证", "凭证管理"],
+        "desc": "总账记账凭证。注意：新增请用专用工具 kingdee_create_voucher（确定性生成、自动处理借贷平衡和维度 FDetailID），不要用通用 save_bill 手写分录。字段名为元数据 Key（FDEBIT/FCREDIT/FDC），分录节点 FEntity。",
+        "fields": "FBillNo,FDate,FDocumentStatus,FVOUCHERGROUPID,FVOUCHERGROUPNO,FAccountBookID",
+        "db_tables": ("T_GL_VOUCHER", "T_GL_VOUCHERENTRY"),
+        "business_rules": {
+            "新增首选": "用 kingdee_create_voucher，勿直接 save_bill 手写凭证分录",
+            "查询注意": "凭证元数据无 FID 字段，通用 query_bills 勿指定 FID；单号用 FBillNo",
+            "必填": "FAccountBookID,FDate,FVOUCHERGROUPID,FVOUCHERGROUPNO,FDocumentStatus 等；期间须为打开期间",
+        },
+    },
+
+    "AR_RECEIVEBILL": {
+        "name": "收款单（标准）",
+        "alias": ["收款单", "标准收款单", "收款", "客户收款"],
+        "desc": "金蝶标准收款单（出纳管理）。注意：你们环境另有二开收款单 TRNV_Receipt，走 kingdee_create_lx_billing 一站式工具；本条目是标准单。标准收款单与应收票据共用物理表 T_AR_RECEIVEBILL。",
+        "fields": "FID,FBillNo,FDATE,FDOCUMENTSTATUS,FCURRENCYID,FSETTLEORGID,FCancelStatus,FBillTypeID,FCONTACTUNIT,FCONTACTUNITTYPE,FPAYORGID",
+        "db_tables": ("T_AR_RECEIVEBILL", "T_AR_RECEIVEBILLENTRY"),
+        "business_rules": {
+            "与二开区分": "二开收款单用 TRNV_Receipt + kingdee_create_lx_billing；标准收款单才用本 FormId",
+            "必填": "FDATE,FCURRENCYID,FBillTypeID,FCONTACTUNIT,FCONTACTUNITTYPE,FPAYUNIT,FPAYUNITTYPE,FBUSINESSTYPE,FPAYORGID 等",
+        },
+    },
+
+    "AP_PAYBILL": {
+        "name": "付款单（标准）",
+        "alias": ["付款单", "标准付款单", "付款", "供应商付款"],
+        "desc": "金蝶标准付款单（出纳管理）。注意：你们环境另有二开付款单 TRNV_PaymentSlip，走 kingdee_create_lx_billing 一站式工具；本条目是标准单。",
+        "fields": "FID,FBillNo,FDATE,FDOCUMENTSTATUS,FCURRENCYID,FSETTLEORGID,FCancelStatus,FBillTypeID,FCONTACTUNIT,FCONTACTUNITTYPE,FPAYORGID",
+        "db_tables": ("T_AP_PAYBILL", "T_AP_PAYBILLENTRY"),
+        "business_rules": {
+            "与二开区分": "二开付款单用 TRNV_PaymentSlip + kingdee_create_lx_billing；标准付款单才用本 FormId",
+            "必填": "FDATE,FCURRENCYID,FBillTypeID,FCONTACTUNIT,FCONTACTUNITTYPE,FRECTUNIT,FRECTUNITTYPE,FBUSINESSTYPE,FPAYORGID 等",
+        },
+    },
+
+    # ── 财务：应收应付/出纳/票据（2026-12-07 本机账套实测 FormId）──
+
+    "AR_OtherRecAble": {
+        "name": "其他应收单",
+        "alias": ["其他应收", "其他应收单", "其他应收账款", "其他应收款"],
+        "desc": "记录非主营业务产生的应收款项（如员工借款、押金、代垫费用等）。注意 FormId 金蝶官方拼写为 AR_OtherRecAble（非 AR_OtherRecivable）。",
+        "fields": "FID,FBillNo,FDATE,FDocumentStatus,FCONTACTUNIT,FCONTACTUNITTYPE,FAMOUNT,FAMOUNTFOR,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_AR_OtherRecAble", "T_AR_OtherRecAbleENTRY"),
+        "business_rules": {
+            "字段命名": "QueryBusinessInfo 返回全大写物理字段名（FAMOUNT/FDATE），WebAPI 查询大小写均可",
+            "必填": "FBillTypeID,FDATE,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID 等",
+        },
+    },
+
+    "AP_OtherPayable": {
+        "name": "其他应付单",
+        "alias": ["其他应付", "其他应付单", "其他应付款", "其他应付账款"],
+        "desc": "记录非采购业务产生的应付款项（如押金、代收代付款、员工垫付等）。",
+        "fields": "FID,FBillNo,FDATE,FDocumentStatus,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_AP_OTHERPAYABLE", "T_AP_OTHERPAYABLEENTRY"),
+        "business_rules": {
+            "必填": "FBillTypeID,FDATE,FENDDATE_H,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID 等",
+        },
+    },
+
+    "CN_PayApply": {
+        "name": "付款申请单",
+        "alias": ["付款申请", "付款申请单", "付申请", "申请付款", "支付申请"],
+        "desc": "向财务申请付款的单据，审核后下推付款单。注意 FormId 前缀是 CN（非 AP/AR）。",
+        "fields": "FID,FBillNo,FDATE,FCONTACTUNIT,FCONTACTUNITTYPE,FAPPLYAMOUNT,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_CN_PAYAPPLY", "T_CN_PAYAPPLYENTRY"),
+        "business_rules": {
+            "FormId提醒": "金蝶标准付款申请单 FormId = CN_PayApply，AP_PayApply/AR_PayApply 均不存在",
+        },
+    },
+
+    "AR_RefundBill": {
+        "name": "收款退款单",
+        "alias": ["收款退款", "收款退款单", "退款单", "退款", "退客户款"],
+        "desc": "已收款后需退还客户款项时使用的单据。",
+        "fields": "FID,FBillNo,FDATE,FDocumentStatus,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_AR_REFUNDBILL", "T_AR_REFUNDBILLENTRY"),
+    },
+
+    "AR_ReceiveBill": {
+        "name": "应收票据",
+        "alias": ["应收票据", "票据", "银行承兑汇票", "商业承兑汇票", "收票"],
+        "desc": "记录收到的商业汇票（银行承兑/商业承兑）。注意 FormId 为 AR_ReceiveBill（非 AR_BillReceive）。",
+        "fields": "FID,FBillNo,FDATE,FDocumentStatus,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_AR_RECEIVEBILL", "T_AR_RECEIVEBILLENTRY"),
+        "business_rules": {
+            "FormId提醒": "金蝶应收票据 FormId = AR_ReceiveBill，AR_BillReceive/AR_NotesReceivable 均不存在",
+        },
+    },
+
+    "AP_PayBill": {
+        "name": "应付票据",
+        "alias": ["应付票据", "付款票据", "开出票据", "付票"],
+        "desc": "记录开出的商业汇票。注意 FormId 为 AP_PayBill（非 AP_BillPayable）。",
+        "fields": "FID,FBillNo,FDATE,FDocumentStatus,FCONTACTUNIT,FCONTACTUNITTYPE,FCURRENCYID,FSETTLEORGID,FBillTypeID",
+        "db_tables": ("T_AP_PAYBILL", "T_AP_PAYBILLENTRY"),
+        "business_rules": {
+            "FormId提醒": "金蝶应付票据 FormId = AP_PayBill，AP_BillPayable/AP_NotesPayable 均不存在",
+        },
+    },
+
     # ══════════════════════════════════════════════════════
     # 二开单据
     # ══════════════════════════════════════════════════════
@@ -1551,6 +1673,40 @@ FORM_CATALOG = {
     # ══════════════════════════════════════════════════════
     # 生产
     # ══════════════════════════════════════════════════════
+
+    # ── 生产制造：计划管理（2026-12-07 本机账套实测 FormId）──
+
+    "PLN_Forecast": {
+        "name": "预测单",
+        "alias": ["预测单", "销售预测", "需求预测", "预测"],
+        "desc": "记录未来物料需求预测，是 MRP 运算的重要需求来源之一。",
+        "fields": "FID,FBillNo,FDate,FDocumentStatus,FCancelStatus,FBillTypeID",
+        "db_tables": ("T_PLN_FORECAST", "T_PLN_FORECASTENTRY"),
+    },
+
+    "PLN_ForecastChange": {
+        "name": "预测单变更单",
+        "alias": ["预测变更单", "预测单变更单", "预测变更", "预测调整单"],
+        "desc": "对已生效预测单做新增/变更调整的单据（生产制造-计划管理-预测冲销）。⚠️本 FormId 依金蝶官方标准命名推定，本机 demo 账套未启用预测变更模块，View 接口探测 6 个候选名均返回『业务对象不存在』，故待验——首次使用前必须先调 kingdee_get_fields('PLN_ForecastChange') 确认，若报『业务对象不存在』说明该账套未启用此模块。",
+        "fields": "FID,FBillNo,FDate,FDocumentStatus,FChangeReason,FBillTypeID",
+        "db_tables": ("T_PLN_FORECASTCHANGE", "T_PLN_FORECASTCHANGEENTRY"),
+        "business_rules": {
+            "待验": "FormId 未经真机确认，首次使用必须 get_fields 验证；与其他应收/付款申请等实测项不同",
+            "关联": "变更类型含新增/变更两种；变更类需携带源预测单号",
+        },
+    },
+
+    "PLN_PlanOrder": {
+        "name": "计划订单",
+        "alias": ["计划订单", "计划单", "MRP计划订单", "计划订单审核"],
+        "desc": "MRP 运算后生成的计划订单建议，可下推生产订单/采购订单。字段含 FPlanStartDate/FPlanFinishDate 等。",
+        "fields": "FID,FBillNo,FDocumentStatus,FSupplierId,FMaterialId,FPlanStartDate,FPlanFinishDate,FBillTypeID",
+        "db_tables": ("T_PLN_PLANORDER", "T_PLN_PLBOMENTRY"),
+        "business_rules": {
+            "MRP关联": "计划订单由 MRP 运算产生；查询运算结果另见 kingdee_query_mrp_result（PLAN_MRPResult）",
+            "必填": "FBillTypeID,FMaterialId,FPlanStartDate,FPlanFinishDate,FDemandOrgId,FSupplyOrgId 等",
+        },
+    },
 
     "PRD_MO": {
         "name": "生产订单",
@@ -1611,6 +1767,1232 @@ FORM_CATALOG = {
             "审核后付款": "审核后可下推生成付款单",
         },
     },
+
+    # ══════════════════════════════════════════════════════
+    # 客户 6 大模块全量对象（2026-12-07，ApiDoc 详情接口权威 FormId）
+    # 来源：/mscdp/apicenter/apiinfo/detail/{操作id} 的 data.formId
+    # 共 145 对象；单据用通用 save/submit/audit，报表用 kingdee_query_report
+    # ══════════════════════════════════════════════════════
+
+    # ── 员工服务/人人报销（ApiDoc 权威 FormId，2026-12-07） ──
+    "ER_ExpenseRequest_Travel": {
+        "name": "出差申请单",
+        "alias": ["出差申请单"],
+        "desc": "人人报销-出差申请单（ApiDoc 权威 FormId=ER_ExpenseRequest_Travel）。类型：单据。",
+        "fields": "FDate,FBillTypeID,FCancelStatus,FCloseStatus",
+        "db_tables": ["T_ER_ExpenseRequest", "T_ER_ExpenseRequestEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_ExpenseTransfer": {
+        "name": "费用移转单",
+        "alias": ["费用移转单"],
+        "desc": "人人报销-费用移转单（ApiDoc 权威 FormId=ER_ExpenseTransfer）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_ER_ExpenseTransfer", "T_ER_ExpenseTransferEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_ExpReimbursement": {
+        "name": "费用报销单",
+        "alias": ["费用报销单"],
+        "desc": "人人报销-费用报销单（ApiDoc 权威 FormId=ER_ExpReimbursement）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FBillTypeID,FCancelStatus",
+        "db_tables": ["t_ER_ExpenseReimb", "t_ER_ExpenseReimbEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_ExpReimbursement_Travel": {
+        "name": "差旅费报销单",
+        "alias": ["差旅费报销单"],
+        "desc": "人人报销-差旅费报销单（ApiDoc 权威 FormId=ER_ExpReimbursement_Travel）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FBillTypeID,FCancelStatus",
+        "db_tables": ["t_ER_ExpenseReimb", "t_ER_ExpenseReimbEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_HisBorrow": {
+        "name": "历史借款余额",
+        "alias": ["历史借款余额"],
+        "desc": "人人报销-历史借款余额（ApiDoc 权威 FormId=ER_HisBorrow）。类型：单据。",
+        "fields": "FCONTACTUNIT,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_ER_HISBORROW", "T_ER_HISBORROWENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_LoanTransfer": {
+        "name": "借款转移单",
+        "alias": ["借款转移单"],
+        "desc": "人人报销-借款转移单（ApiDoc 权威 FormId=ER_LoanTransfer）。类型：单据。",
+        "fields": "FDate,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_ER_LOANTRANSFER", "T_ER_LOANTRANSFERENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "ER_ReasonsRequest": {
+        "name": "事由申请单",
+        "alias": ["事由申请单"],
+        "desc": "人人报销-事由申请单（ApiDoc 权威 FormId=ER_ReasonsRequest）。类型：单据。",
+        "fields": "FDate,FBillTypeID,FCancelStatus,FCloseStatus",
+        "db_tables": ["t_ER_ReasonsRequest", "t_ER_ReasonsRequestEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+
+    # ── 财务会计/总账（ApiDoc 权威 FormId，2026-12-07） ──
+    "BD_Account": {
+        "name": "科目",
+        "alias": ["科目"],
+        "desc": "总账-科目（ApiDoc 权威 FormId=BD_Account）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_BD_ACCOUNT", "T_BD_ACCOUNTCY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "BD_AccountBook": {
+        "name": "账簿",
+        "alias": ["账簿"],
+        "desc": "总账-账簿（ApiDoc 权威 FormId=BD_AccountBook）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_BD_ACCOUNTBOOK", "T_GL_ADJUSTPERIOD"],
+        "business_rules": {"类型": "单据"},
+    },
+    "BD_Expense": {
+        "name": "费用项目",
+        "alias": ["费用项目"],
+        "desc": "总账-费用项目（ApiDoc 权威 FormId=BD_Expense）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_BD_EXPENSE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "BD_Rate": {
+        "name": "汇率",
+        "alias": ["汇率"],
+        "desc": "总账-汇率（ApiDoc 权威 FormId=BD_Rate）。类型：单据。",
+        "fields": "FName",
+        "db_tables": ["T_BD_Rate"],
+        "business_rules": {"类型": "单据"},
+    },
+    "BD_SETTLETYPE": {
+        "name": "结算方式",
+        "alias": ["结算方式"],
+        "desc": "总账-结算方式（ApiDoc 权威 FormId=BD_SETTLETYPE）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_BD_SETTLETYPE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "BD_VOUCHERGROUP": {
+        "name": "凭证字",
+        "alias": ["凭证字"],
+        "desc": "总账-凭证字（ApiDoc 权威 FormId=BD_VOUCHERGROUP）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_BD_VOUCHERGROUP", "T_BD_VchGroupAcct"],
+        "business_rules": {"类型": "单据"},
+    },
+    "GL_AgingSchedule": {
+        "name": "总账账龄分析表",
+        "alias": ["总账账龄分析表", "总账账龄分析"],
+        "desc": "总账-总账账龄分析表（ApiDoc 权威 FormId=GL_AgingSchedule）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_CashFlow": {
+        "name": "现金流量项目",
+        "alias": ["现金流量项目"],
+        "desc": "总账-现金流量项目（ApiDoc 权威 FormId=GL_CashFlow）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_GL_CASHFLOW"],
+        "business_rules": {"类型": "单据"},
+    },
+    "GL_IMPORTCASHFLOW": {
+        "name": "现金流量引入",
+        "alias": ["现金流量引入"],
+        "desc": "总账-现金流量引入（ApiDoc 权威 FormId=GL_IMPORTCASHFLOW）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FAMOUNT",
+        "db_tables": ["T_GL_CFWEBAPI", "T_GL_CFWEBAPIENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "GL_RPT_AccountBalance": {
+        "name": "科目余额表",
+        "alias": ["科目余额表", "科目余额"],
+        "desc": "总账-科目余额表（ApiDoc 权威 FormId=GL_RPT_AccountBalance）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_AccountingItemsBalance": {
+        "name": "核算维度余额表",
+        "alias": ["核算维度余额表", "核算维度余额"],
+        "desc": "总账-核算维度余额表（ApiDoc 权威 FormId=GL_RPT_AccountingItemsBalance）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_AllocateExchangeHistory": {
+        "name": "多账簿调汇历史信息表",
+        "alias": ["多账簿调汇历史信息表", "多账簿调汇历史信息"],
+        "desc": "总账-多账簿调汇历史信息表（ApiDoc 权威 FormId=GL_RPT_AllocateExchangeHistory）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_Rpt_CashFlow": {
+        "name": "现金流量表",
+        "alias": ["现金流量表", "现金流量"],
+        "desc": "总账-现金流量表（ApiDoc 权威 FormId=GL_Rpt_CashFlow）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_Rpt_CashflowQuery": {
+        "name": "现金流量查询",
+        "alias": ["现金流量查询", "现金流量查询"],
+        "desc": "总账-现金流量查询（ApiDoc 权威 FormId=GL_Rpt_CashflowQuery）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_DailyReport": {
+        "name": "日报表",
+        "alias": ["日报表", "日报"],
+        "desc": "总账-日报表（ApiDoc 权威 FormId=GL_RPT_DailyReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_GeneralLedger": {
+        "name": "总分类账",
+        "alias": ["总分类账", "总分类账"],
+        "desc": "总账-总分类账（ApiDoc 权威 FormId=GL_RPT_GeneralLedger）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_MultFlexAccountDetail": {
+        "name": "多账簿核算维度明细表",
+        "alias": ["多账簿核算维度明细表", "多账簿核算维度明细"],
+        "desc": "总账-多账簿核算维度明细表（ApiDoc 权威 FormId=GL_RPT_MultFlexAccountDetail）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_Rpt_MultiCashFlow": {
+        "name": "多账簿现金流量表",
+        "alias": ["多账簿现金流量表", "多账簿现金流量"],
+        "desc": "总账-多账簿现金流量表（ApiDoc 权威 FormId=GL_Rpt_MultiCashFlow）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_MultiDailyReport": {
+        "name": "多账簿日报表",
+        "alias": ["多账簿日报表", "多账簿日报"],
+        "desc": "总账-多账簿日报表（ApiDoc 权威 FormId=GL_RPT_MultiDailyReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_QTYGeneralLedger": {
+        "name": "数量金额总账",
+        "alias": ["数量金额总账", "数量金额总账"],
+        "desc": "总账-数量金额总账（ApiDoc 权威 FormId=GL_RPT_QTYGeneralLedger）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_SingAllocateExHis": {
+        "name": "调汇历史信息表",
+        "alias": ["调汇历史信息表", "调汇历史信息"],
+        "desc": "总账-调汇历史信息表（ApiDoc 权威 FormId=GL_RPT_SingAllocateExHis）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_Summary": {
+        "name": "摘要汇总表",
+        "alias": ["摘要汇总表", "摘要汇总"],
+        "desc": "总账-摘要汇总表（ApiDoc 权威 FormId=GL_RPT_Summary）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "GL_RPT_TrialBalance": {
+        "name": "试算平衡表",
+        "alias": ["试算平衡表", "试算平衡"],
+        "desc": "总账-试算平衡表（ApiDoc 权威 FormId=GL_RPT_TrialBalance）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "SGL_CdpAuto": {
+        "name": "自定义API",
+        "alias": ["自定义API"],
+        "desc": "总账-自定义API（ApiDoc 权威 FormId=SGL_CdpAuto）。类型：单据。 ⚠️本机账套元数据抓取失败（FAIL:标识为“SGL_CdpAuto”的业务对象不存在，或者被删除。），FormId 来自 ApiDoc 权威数据但本账套可能未启用，首次使用前请 get_fields 验证。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "单据", "待验": "本机账套未启用或权限不足，首次使用须 get_fields 确认"},
+    },
+
+    # ── 财务会计/应收款管理（ApiDoc 权威 FormId，2026-12-07） ──
+    "AR_AdFinalExchangeRate": {
+        "name": "应收期末调汇单",
+        "alias": ["应收期末调汇单"],
+        "desc": "应收款管理-应收期末调汇单（ApiDoc 权威 FormId=AR_AdFinalExchangeRate）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_AdjustmentExchange", "T_AR_AdjustmentExchangeEntry"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "AR_AdjustExchangeRate": {
+        "name": "应收调汇单",
+        "alias": ["应收调汇单"],
+        "desc": "应收款管理-应收调汇单（ApiDoc 权威 FormId=AR_AdjustExchangeRate）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_AdjustmentExchange", "T_AR_AdjustmentExchangeEntry"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "AR_AgingAnalysis": {
+        "name": "应收款账龄分析表",
+        "alias": ["应收款账龄分析表", "应收款账龄分析"],
+        "desc": "应收款管理-应收款账龄分析表（ApiDoc 权威 FormId=AR_AgingAnalysis）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_BADDEBT": {
+        "name": "坏账准备计提单",
+        "alias": ["坏账准备计提单"],
+        "desc": "应收款管理-坏账准备计提单（ApiDoc 权威 FormId=AR_BADDEBT）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FSETTLEORGID",
+        "db_tables": ["T_AR_BADDEBT", "T_AR_BADDEBTENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_BadDebtAnalysis": {
+        "name": "计提坏账准备",
+        "alias": ["计提坏账准备", "计提坏账准备"],
+        "desc": "应收款管理-计提坏账准备（ApiDoc 权威 FormId=AR_BadDebtAnalysis）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_BADDebtLoss": {
+        "name": "坏账损失单",
+        "alias": ["坏账损失单"],
+        "desc": "应收款管理-坏账损失单（ApiDoc 权威 FormId=AR_BADDebtLoss）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_Matck", "T_AR_MatckEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_BADDEBTRECOVEY": {
+        "name": "坏账收回单",
+        "alias": ["坏账收回单"],
+        "desc": "应收款管理-坏账收回单（ApiDoc 权威 FormId=AR_BADDEBTRECOVEY）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_Matck", "T_AR_MatckEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_BillingMatchScheme": {
+        "name": "应收开票核销方案",
+        "alias": ["应收开票核销方案"],
+        "desc": "应收款管理-应收开票核销方案（ApiDoc 权威 FormId=AR_BillingMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_BillingMatchScheme", "T_AR_BillingMatchSchemeEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_BillTimelyMatchScheme": {
+        "name": "应收开票定时核销方案",
+        "alias": ["应收开票定时核销方案"],
+        "desc": "应收款管理-应收开票定时核销方案（ApiDoc 权威 FormId=AR_BillTimelyMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_TIMELYMATCH", "T_AR_TIMELYMATCHENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_ContactDetail": {
+        "name": "往来对账明细表",
+        "alias": ["往来对账明细表", "往来对账明细"],
+        "desc": "应收款管理-往来对账明细表（ApiDoc 权威 FormId=AP_ContactDetail）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_InnerRecClear": {
+        "name": "内部应收清理单",
+        "alias": ["内部应收清理单"],
+        "desc": "应收款管理-内部应收清理单（ApiDoc 权威 FormId=AR_InnerRecClear）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_InnerRecClear", "T_AR_InnerRecClearEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_IVDetailReport": {
+        "name": "应收未开票明细表",
+        "alias": ["应收未开票明细表", "应收未开票明细"],
+        "desc": "应收款管理-应收未开票明细表（ApiDoc 权威 FormId=AR_IVDetailReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_Match": {
+        "name": "应收核销单",
+        "alias": ["应收核销单"],
+        "desc": "应收款管理-应收核销单（ApiDoc 权威 FormId=AR_Match）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AR_Matck", "T_AR_MatckEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_MatchScheme": {
+        "name": "应收收款核销方案",
+        "alias": ["应收收款核销方案"],
+        "desc": "应收款管理-应收收款核销方案（ApiDoc 权威 FormId=AR_MatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_MatchScheme", "T_AR_MatchSchemeEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_MaturedDebt": {
+        "name": "到期债权表",
+        "alias": ["到期债权表", "到期债权"],
+        "desc": "应收款管理-到期债权表（ApiDoc 权威 FormId=AR_MaturedDebt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_OutStockNotReceiveGoodSold": {
+        "name": "已出库未应收明细表",
+        "alias": ["已出库未应收明细表", "已出库未应收明细"],
+        "desc": "应收款管理-已出库未应收明细表（ApiDoc 权威 FormId=AR_OutStockNotReceiveGoodSold）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_PAYDETAILREPORT": {
+        "name": "应收款明细表",
+        "alias": ["应收款明细表", "应收款明细"],
+        "desc": "应收款管理-应收款明细表（ApiDoc 权威 FormId=AR_PAYDETAILREPORT）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_RECEIVABLEOPENDETAIL": {
+        "name": "应收单开票核销明细表",
+        "alias": ["应收单开票核销明细表", "应收单开票核销明细"],
+        "desc": "应收款管理-应收单开票核销明细表（ApiDoc 权威 FormId=AR_RECEIVABLEOPENDETAIL）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_SumReport": {
+        "name": "应收款汇总表",
+        "alias": ["应收款汇总表", "应收款汇总"],
+        "desc": "应收款管理-应收款汇总表（ApiDoc 权威 FormId=AR_SumReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AR_TimelyMatchScheme": {
+        "name": "应收收款定时核销方案",
+        "alias": ["应收收款定时核销方案"],
+        "desc": "应收款管理-应收收款定时核销方案（ApiDoc 权威 FormId=AR_TimelyMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_TIMELYMATCH", "T_AR_TIMELYMATCHentry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AR_TraceReport": {
+        "name": "应收单跟踪表",
+        "alias": ["应收单跟踪表", "应收单跟踪"],
+        "desc": "应收款管理-应收单跟踪表（ApiDoc 权威 FormId=AR_TraceReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+
+    # ── 财务会计/应付款管理（ApiDoc 权威 FormId，2026-12-07） ──
+    "AP_AdFinalExchangeRate": {
+        "name": "应付期末调汇单",
+        "alias": ["应付期末调汇单"],
+        "desc": "应付款管理-应付期末调汇单（ApiDoc 权威 FormId=AP_AdFinalExchangeRate）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AP_AdjustmentExchange", "T_AP_AdjustmentExchangeEntry"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "AP_AdjustExchangeRate": {
+        "name": "应付调汇单",
+        "alias": ["应付调汇单"],
+        "desc": "应付款管理-应付调汇单（ApiDoc 权威 FormId=AP_AdjustExchangeRate）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AP_AdjustmentExchange", "T_AP_AdjustmentExchangeEntry"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "AP_AgingAnalysis": {
+        "name": "应付款账龄分析表",
+        "alias": ["应付款账龄分析表", "应付款账龄分析"],
+        "desc": "应付款管理-应付款账龄分析表（ApiDoc 权威 FormId=AP_AgingAnalysis）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_BillingMatchScheme": {
+        "name": "应付开票核销方案",
+        "alias": ["应付开票核销方案"],
+        "desc": "应付款管理-应付开票核销方案（ApiDoc 权威 FormId=AP_BillingMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AP_BillingMatchScheme", "T_AP_BillingMatchSchemeEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_BillTimelyMatchScheme": {
+        "name": "应付开票定时核销方案",
+        "alias": ["应付开票定时核销方案"],
+        "desc": "应付款管理-应付开票定时核销方案（ApiDoc 权威 FormId=AP_BillTimelyMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_TIMELYMATCH", "T_AR_TIMELYMATCHENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_ContactDetail": {
+        "name": "往来对账明细表",
+        "alias": ["往来对账明细表", "往来对账明细"],
+        "desc": "应付款管理-往来对账明细表（ApiDoc 权威 FormId=AP_ContactDetail）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_InnerPayClear": {
+        "name": "内部应付清理单",
+        "alias": ["内部应付清理单"],
+        "desc": "应付款管理-内部应付清理单（ApiDoc 权威 FormId=AP_InnerPayClear）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AP_InnerpayClear", "T_AP_InnerpayClearEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_IVDetailReport": {
+        "name": "应付未开票明细表",
+        "alias": ["应付未开票明细表", "应付未开票明细"],
+        "desc": "应付款管理-应付未开票明细表（ApiDoc 权威 FormId=AP_IVDetailReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_MaintainPrice": {
+        "name": "价格维护表",
+        "alias": ["价格维护表"],
+        "desc": "应付款管理-价格维护表（ApiDoc 权威 FormId=AP_MaintainPrice）。类型：单据。",
+        "fields": "FSupplierId,FMaterialId,FCurrencyId,FCancelStatus,FName",
+        "db_tables": ["T_AP_MAINTAINPRICE", "T_AP_MAINTAINPRICEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_Match": {
+        "name": "应付核销单",
+        "alias": ["应付核销单"],
+        "desc": "应付款管理-应付核销单（ApiDoc 权威 FormId=AP_Match）。类型：单据。",
+        "fields": "FDate,FDOCUMENTSTATUS,FCONTACTUNIT,FSETTLEORGID,FBillTypeID",
+        "db_tables": ["T_AP_Matck", "T_AP_MatckEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_MatchScheme": {
+        "name": "应付付款核销方案",
+        "alias": ["应付付款核销方案"],
+        "desc": "应付款管理-应付付款核销方案（ApiDoc 权威 FormId=AP_MatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AP_MatchScheme", "T_AP_MatchSchemeEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_MaturedDebt": {
+        "name": "到期债务表",
+        "alias": ["到期债务表", "到期债务"],
+        "desc": "应付款管理-到期债务表（ApiDoc 权威 FormId=AP_MaturedDebt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_PAYABLEOPENDETAIL": {
+        "name": "应付单开票核销明细表",
+        "alias": ["应付单开票核销明细表", "应付单开票核销明细"],
+        "desc": "应付款管理-应付单开票核销明细表（ApiDoc 权威 FormId=AP_PAYABLEOPENDETAIL）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_PAYDETAILREPORT": {
+        "name": "应付款明细表",
+        "alias": ["应付款明细表", "应付款明细"],
+        "desc": "应付款管理-应付款明细表（ApiDoc 权威 FormId=AP_PAYDETAILREPORT）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_SumReport": {
+        "name": "应付款汇总表",
+        "alias": ["应付款汇总表", "应付款汇总"],
+        "desc": "应付款管理-应付款汇总表（ApiDoc 权威 FormId=AP_SumReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "AP_TimelyMatchScheme": {
+        "name": "应付付款定时核销方案",
+        "alias": ["应付付款定时核销方案"],
+        "desc": "应付款管理-应付付款定时核销方案（ApiDoc 权威 FormId=AP_TimelyMatchScheme）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_AR_TIMELYMATCH", "T_AR_TIMELYMATCHENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "AP_TraceReport": {
+        "name": "应付单跟踪表",
+        "alias": ["应付单跟踪表", "应付单跟踪"],
+        "desc": "应付款管理-应付单跟踪表（ApiDoc 权威 FormId=AP_TraceReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+
+    # ── 财务会计/出纳管理（ApiDoc 权威 FormId，2026-12-07） ──
+    "AP_REFUNDBILL": {
+        "name": "付款退款单",
+        "alias": ["付款退款单"],
+        "desc": "出纳管理-付款退款单（ApiDoc 权威 FormId=AP_REFUNDBILL）。类型：单据。",
+        "fields": "FDATE,FDOCUMENTSTATUS,FCONTACTUNIT,FQTY,FSETTLEORGID,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_AP_REFUNDBILL", "T_AP_REFUNDBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_ALTERAPPLY": {
+        "name": "银行账户变更单",
+        "alias": ["银行账户变更单"],
+        "desc": "出纳管理-银行账户变更单（ApiDoc 权威 FormId=CN_ALTERAPPLY）。类型：单据。",
+        "fields": "FDate,FName",
+        "db_tables": ["t_CN_ALTERAPPLY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BALADJUSTMENT": {
+        "name": "余额调节表",
+        "alias": ["余额调节表", "余额调节"],
+        "desc": "出纳管理-余额调节表（ApiDoc 权威 FormId=CN_BALADJUSTMENT）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BANKACNTBALINIT": {
+        "name": "银行存款期初",
+        "alias": ["银行存款期初"],
+        "desc": "出纳管理-银行存款期初（ApiDoc 权威 FormId=CN_BANKACNTBALINIT）。类型：单据。",
+        "fields": "FDate,FCurrencyId",
+        "db_tables": ["T_CN_BANKACNTBALINIT", "T_CN_BANKACNTBALINITENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BANKACNTSTATE": {
+        "name": "银行对账单",
+        "alias": ["银行对账单"],
+        "desc": "出纳管理-银行对账单（ApiDoc 权威 FormId=CN_BANKACNTSTATE）。类型：单据。",
+        "fields": "FCurrencyId,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_BANKACNTSTATE", "T_CN_BANKACNTSTATEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BankDailyReport": {
+        "name": "银行存款日报表",
+        "alias": ["银行存款日报表", "银行存款日报"],
+        "desc": "出纳管理-银行存款日报表（ApiDoc 权威 FormId=CN_BankDailyReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BankDetailReport": {
+        "name": "银行存款流水账",
+        "alias": ["银行存款流水账", "银行存款流水账"],
+        "desc": "出纳管理-银行存款流水账（ApiDoc 权威 FormId=CN_BankDetailReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BankJournal": {
+        "name": "银行存款日记账",
+        "alias": ["银行存款日记账", "银行存款日记账"],
+        "desc": "出纳管理-银行存款日记账（ApiDoc 权威 FormId=CN_BankJournal）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BANKSTATESOLUTION": {
+        "name": "银行对账导入方案",
+        "alias": ["银行对账导入方案"],
+        "desc": "出纳管理-银行对账导入方案（ApiDoc 权威 FormId=CN_BANKSTATESOLUTION）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_CN_BANKSTATESOLUTION", "T_CN_BANKSTATESLTENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BANKTRANSBILL": {
+        "name": "银行转账单",
+        "alias": ["银行转账单"],
+        "desc": "出纳管理-银行转账单（ApiDoc 权威 FormId=CN_BANKTRANSBILL）。类型：单据。",
+        "fields": "FDATE,FAmount,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_BANKTRANSBILL", "T_CN_BANKTRANSBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BILLPAYABLE": {
+        "name": "应付票据",
+        "alias": ["应付票据"],
+        "desc": "出纳管理-应付票据（ApiDoc 权威 FormId=CN_BILLPAYABLE）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FSETTLEORGID,FCancelStatus",
+        "db_tables": ["T_CN_BILLPAYABLE", "V_CN_BILLPAYABLEPAYBILL"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BILLPAYSETTLE": {
+        "name": "应付票据结算单",
+        "alias": ["应付票据结算单"],
+        "desc": "出纳管理-应付票据结算单（ApiDoc 权威 FormId=CN_BILLPAYSETTLE）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FSETTLEORGID,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_BILLPAYSETTLE", "T_CN_BILLPAYSETTLEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BILLRECEIVABLE": {
+        "name": "应收票据",
+        "alias": ["应收票据"],
+        "desc": "出纳管理-应收票据（ApiDoc 权威 FormId=CN_BILLRECEIVABLE）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FSETTLEORGID,FCancelStatus",
+        "db_tables": ["T_CN_BILLRECEIVABLE", "T_CN_BILLRECEIVABLEENDORSE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BILLRECEXCREPORT": {
+        "name": "应收票据执行明细",
+        "alias": ["应收票据执行明细", "应收票据执行明细"],
+        "desc": "出纳管理-应收票据执行明细（ApiDoc 权威 FormId=CN_BILLRECEXCREPORT）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BillRecReport": {
+        "name": "应收票据使用流水",
+        "alias": ["应收票据使用流水", "应收票据使用流水"],
+        "desc": "出纳管理-应收票据使用流水（ApiDoc 权威 FormId=CN_BillRecReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BILLRECSETTLE": {
+        "name": "应收票据结算单",
+        "alias": ["应收票据结算单"],
+        "desc": "出纳管理-应收票据结算单（ApiDoc 权威 FormId=CN_BILLRECSETTLE）。类型：单据。",
+        "fields": "FDate,FCONTACTUNIT,FSETTLEORGID,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_BILLRECSETTLE", "T_CN_BILLRECSETTLEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_BILLRECTRANSACTREPORT": {
+        "name": "应收票据收发存明细表",
+        "alias": ["应收票据收发存明细表", "应收票据收发存明细"],
+        "desc": "出纳管理-应收票据收发存明细表（ApiDoc 权威 FormId=CN_BILLRECTRANSACTREPORT）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_BLENDDATA": {
+        "name": "银行存款勾对记录",
+        "alias": ["银行存款勾对记录"],
+        "desc": "出纳管理-银行存款勾对记录（ApiDoc 权威 FormId=CN_BLENDDATA）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FDate",
+        "db_tables": ["T_CN_BLENDDATA", "T_CN_BLENDDATAENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "CN_CancelApply": {
+        "name": "银行账户销户单",
+        "alias": ["银行账户销户单"],
+        "desc": "出纳管理-银行账户销户单（ApiDoc 权威 FormId=CN_CancelApply）。类型：单据。",
+        "fields": "FDate,FName",
+        "db_tables": ["T_CN_CANCELAPPLY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CASHACCESSBILL": {
+        "name": "现金存取单",
+        "alias": ["现金存取单"],
+        "desc": "出纳管理-现金存取单（ApiDoc 权威 FormId=CN_CASHACCESSBILL）。类型：单据。",
+        "fields": "FDATE,FAmount,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_CASHACCESSBILL", "T_CN_CASHACCESSBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CASHBALINIT": {
+        "name": "现金期初",
+        "alias": ["现金期初"],
+        "desc": "出纳管理-现金期初（ApiDoc 权威 FormId=CN_CASHBALINIT）。类型：单据。",
+        "fields": "FDate,FAmount",
+        "db_tables": ["T_CN_CASHBALINIT", "T_CN_CASHBALINITENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CashDailyReport": {
+        "name": "现金日报表",
+        "alias": ["现金日报表", "现金日报"],
+        "desc": "出纳管理-现金日报表（ApiDoc 权威 FormId=CN_CashDailyReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_CashDetailReport": {
+        "name": "现金流水账",
+        "alias": ["现金流水账", "现金流水账"],
+        "desc": "出纳管理-现金流水账（ApiDoc 权威 FormId=CN_CashDetailReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_CASHFEXCHANGBILL": {
+        "name": "现金购汇单",
+        "alias": ["现金购汇单"],
+        "desc": "出纳管理-现金购汇单（ApiDoc 权威 FormId=CN_CASHFEXCHANGBILL）。类型：单据。",
+        "fields": "FDate,FBillTypeID",
+        "db_tables": ["T_CN_CASHFEXCHANGBILL", "T_CN_CASHFEXCHANGBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CashJournal": {
+        "name": "现金日记账",
+        "alias": ["现金日记账", "现金日记账"],
+        "desc": "出纳管理-现金日记账（ApiDoc 权威 FormId=CN_CashJournal）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_CASHTRANSBILL": {
+        "name": "现金转账单",
+        "alias": ["现金转账单"],
+        "desc": "出纳管理-现金转账单（ApiDoc 权威 FormId=CN_CASHTRANSBILL）。类型：单据。",
+        "fields": "FDATE,FAMOUNT,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_CASHTRANSBILL", "T_CN_CASHTRANSBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CHEQUEMANAGE": {
+        "name": "支票管理",
+        "alias": ["支票管理"],
+        "desc": "出纳管理-支票管理（ApiDoc 权威 FormId=CN_CHEQUEMANAGE）。类型：单据。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": ["T_CN_CHEQUEMANAGE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_CHEQUEPURCHASE": {
+        "name": "支票购置",
+        "alias": ["支票购置"],
+        "desc": "出纳管理-支票购置（ApiDoc 权威 FormId=CN_CHEQUEPURCHASE）。类型：单据。",
+        "fields": "FNumber",
+        "db_tables": ["T_CN_CHEQUEPURCHASE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_DISCOUNTAPPLY": {
+        "name": "贴现申请单",
+        "alias": ["贴现申请单"],
+        "desc": "出纳管理-贴现申请单（ApiDoc 权威 FormId=CN_DISCOUNTAPPLY）。类型：单据。",
+        "fields": "FDate,FCurrencyId,FCancelStatus",
+        "db_tables": ["T_CN_DISCOUNTAPPLY", "T_CN_DISCOUNTAPPLYENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_FinalReconReport": {
+        "name": "出纳期末对账",
+        "alias": ["出纳期末对账", "出纳期末对账"],
+        "desc": "出纳管理-出纳期末对账（ApiDoc 权威 FormId=CN_FinalReconReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_FundPositionReport": {
+        "name": "资金头寸表",
+        "alias": ["资金头寸表", "资金头寸"],
+        "desc": "出纳管理-资金头寸表（ApiDoc 权威 FormId=CN_FundPositionReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_FundsTransferRepayRpt": {
+        "name": "资金调拨还款统计表",
+        "alias": ["资金调拨还款统计表", "资金调拨还款统计"],
+        "desc": "出纳管理-资金调拨还款统计表（ApiDoc 权威 FormId=CN_FundsTransferRepayRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 ⚠️本机账套元数据抓取失败（EXC:timed out），FormId 来自 ApiDoc 权威数据但本账套可能未启用，首次使用前请 get_fields 验证。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表", "待验": "本机账套未启用或权限不足，首次使用须 get_fields 确认"},
+    },
+    "CN_InnerAccountAdjust": {
+        "name": "内部账户调整单",
+        "alias": ["内部账户调整单"],
+        "desc": "出纳管理-内部账户调整单（ApiDoc 权威 FormId=CN_InnerAccountAdjust）。类型：单据。",
+        "fields": "FDate,FAmount,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_INNERACCTADJUST", "T_CN_INNERACCTADJUSTENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_InnerActAnalysicReport": {
+        "name": "内部账户账龄分析表",
+        "alias": ["内部账户账龄分析表", "内部账户账龄分析"],
+        "desc": "出纳管理-内部账户账龄分析表（ApiDoc 权威 FormId=CN_InnerActAnalysicReport）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 ⚠️本机账套元数据抓取失败（EXC:timed out），FormId 来自 ApiDoc 权威数据但本账套可能未启用，首次使用前请 get_fields 验证。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表", "待验": "本机账套未启用或权限不足，首次使用须 get_fields 确认"},
+    },
+    "CN_INNERACTINIT": {
+        "name": "收付内部账户期初",
+        "alias": ["收付内部账户期初"],
+        "desc": "出纳管理-收付内部账户期初（ApiDoc 权威 FormId=CN_INNERACTINIT）。类型：单据。",
+        "fields": "FDate",
+        "db_tables": ["T_CN_INNERACTINIT", "T_CN_INNERACTINITENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_INTELLIGENTBLENDRPT": {
+        "name": "银行存款智能对账报告",
+        "alias": ["银行存款智能对账报告"],
+        "desc": "出纳管理-银行存款智能对账报告（ApiDoc 权威 FormId=CN_INTELLIGENTBLENDRPT）。类型：基础资料。基础资料对象，保存用 kingdee_save_bill，无提交/审核动作。",
+        "fields": "FCurrencyId",
+        "db_tables": ["T_CN_INTELLIGENTBLENDRPT", "T_CN_INTEBLENDRPTENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "CN_JOURNAL": {
+        "name": "手工日记账",
+        "alias": ["手工日记账"],
+        "desc": "出纳管理-手工日记账（ApiDoc 权威 FormId=CN_JOURNAL）。类型：单据。",
+        "fields": "FDATE,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_CN_JOURNAL", "T_CN_JOURNALENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_OpenApply": {
+        "name": "开户申请单",
+        "alias": ["开户申请单"],
+        "desc": "出纳管理-开户申请单（ApiDoc 权威 FormId=CN_OpenApply）。类型：单据。",
+        "fields": "FDate,FName",
+        "db_tables": ["t_CN_OpenApply"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_PayBillBalRpt": {
+        "name": "应付票据余额明细表",
+        "alias": ["应付票据余额明细表", "应付票据余额明细"],
+        "desc": "出纳管理-应付票据余额明细表（ApiDoc 权威 FormId=CN_PayBillBalRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_PAYINFOCHANGEREC": {
+        "name": "支付信息变更单",
+        "alias": ["支付信息变更单"],
+        "desc": "出纳管理-支付信息变更单（ApiDoc 权威 FormId=CN_PAYINFOCHANGEREC）。类型：单据。",
+        "fields": "FDate,FAmount,FSETTLEORGID",
+        "db_tables": ["T_CN_PAYINFOCHANGEREC", "T_CN_PAYINFOCHANGERECENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_RECEIPTTRADESETTING": {
+        "name": "电子回单匹配依据设置",
+        "alias": ["电子回单匹配依据设置"],
+        "desc": "出纳管理-电子回单匹配依据设置（ApiDoc 权威 FormId=CN_RECEIPTTRADESETTING）。类型：单据。",
+        "fields": "FDOCUMENTSTATUS",
+        "db_tables": ["T_CN_RECEIPTTRADESETTING"],
+        "business_rules": {"类型": "单据"},
+    },
+    "CN_ReceivableBillBalRpt": {
+        "name": "应收票据余额表",
+        "alias": ["应收票据余额表", "应收票据余额"],
+        "desc": "出纳管理-应收票据余额表（ApiDoc 权威 FormId=CN_ReceivableBillBalRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "CN_RECPAYPURPOSE": {
+        "name": "收付款用途",
+        "alias": ["收付款用途"],
+        "desc": "出纳管理-收付款用途（ApiDoc 权威 FormId=CN_RECPAYPURPOSE）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_CN_RECPAYPURPOSE"],
+        "business_rules": {"类型": "单据"},
+    },
+    "SC_FundsTransf": {
+        "name": "资金调拨单",
+        "alias": ["资金调拨单"],
+        "desc": "出纳管理-资金调拨单（ApiDoc 权威 FormId=SC_FundsTransf）。类型：单据。",
+        "fields": "FDate,FAmount,FBillTypeID,FCancelStatus",
+        "db_tables": ["T_SC_FUNDSTRANSF", "T_SC_FUNDSTRANSFENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+
+    # ── 生产制造/计划管理（ApiDoc 权威 FormId，2026-12-07） ──
+    "PLN_DEMANDSPLITSET": {
+        "name": "净需求拆分",
+        "alias": ["净需求拆分"],
+        "desc": "计划管理-净需求拆分（ApiDoc 权威 FormId=PLN_DEMANDSPLITSET）。类型：单据。",
+        "fields": "FSupplierId,FMaterialId,FName,FNumber",
+        "db_tables": ["T_PLN_DEMANDSPLITSET", "T_PLN_DEMANDSPLITSETENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_FOChange": {
+        "name": "预测单变更单",
+        "alias": ["预测单变更单"],
+        "desc": "计划管理-预测单变更单（ApiDoc 权威 FormId=PLN_FOChange）。类型：单据。",
+        "fields": "FDate,FQty,FBillTypeID",
+        "db_tables": ["T_PLN_FOCHANGE", "T_PLN_FOCHANGEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_InvReserveAnalyzeRpt": {
+        "name": "库存预留关系查询",
+        "alias": ["库存预留关系查询", "库存预留关系查询"],
+        "desc": "计划管理-库存预留关系查询（ApiDoc 权威 FormId=PLN_InvReserveAnalyzeRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MANUFACTUREPOLICY": {
+        "name": "制造策略",
+        "alias": ["制造策略"],
+        "desc": "计划管理-制造策略（ApiDoc 权威 FormId=PLN_MANUFACTUREPOLICY）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_PLN_MANUFACTUREPOLICY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MRPCALCWIZARD": {
+        "name": "计划运算向导",
+        "alias": ["计划运算向导", "MRP运算向导", "跑MRP", "计划运算"],
+        "desc": "计划管理-计划运算向导（FormId 来自反编译 MFGFormIdConst.cs:948 + 本机真机 QueryBusinessInfo 实测）。类型：动态表单。⚠️ WebAPI 虽能查到该对象，但其 Operations 仅查询/批量保存/审批/切换组织，**无『运算『操作码**，不能用 ExecuteOperation 触发 MRP 运算——运算须服务端插件调 IMrpComputeService.RunMrp（详见需求文档 4.1 节）。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "动态表单"},
+    },
+    "PLN_MRPCALCBILL": {
+        "name": "MRP运算单据",
+        "alias": ["MRP运算单据", "MRP计算单"],
+        "desc": "计划管理-MRP运算单据（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Save,View。",
+        "fields": "FPlanSchemaId,FBillNo,FStartDate,FEndDate,FDescription,FStatus,FMrpModelId,FIsMrpPlan,FIsMpsPlan,FComputeDate,FContextXml,FIsPreciseSelBill,FCreatorId,FIsSimCal,FClearRLException,FIsOnlyShowUnCalcSO,FIsOnlyNoCalDemandBill",
+        "db_tables": ["T_MRP_COMPUTEBILL", "T_MRP_MATERIALDATA", "T_MRP_DEMANDDATA", "T_MRP_SUPPLYDATA", "T_MRP_EXCEPTIONDATA", "T_MRP_COMPUTEDATA", "T_MRP_PLANAREADATA", "T_MRP_PROGRESSDATA", "T_MRP_NETADJUSTDATA", "T_MRP_DEMANDDATA_SRC", "T_MRP_WRITEOFFRELATION"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MRPLOG": {
+        "name": "运算日志",
+        "alias": ["运算日志", "MRP运算日志"],
+        "desc": "计划管理-运算日志（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,View。",
+        "fields": "FDocumentStatus,FForbidStatus,FName,FNumber,FModifierId,FCreatorId,FCreateDate,FModifyDate,FDescription,FForbidDate,FApproveDate,FForbidderId,FApproverId,FSchemeId,FStartDate,FEndDate,FComputeId,FWillEffectDate",
+        "db_tables": ["T_PLN_MRPLOG", "T_PLN_MRPLOGENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "MRP_PLANORDER": {
+        "name": "计划订单(MRP模型)",
+        "alias": ["计划订单MRP模型", "MRP计划订单"],
+        "desc": "计划管理-计划订单(MRP模型)（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push,HandClose,HandUnClose,DemandConfirm,SupplyConfirm。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproveDate,FApproverId,FDescription,FBillTypeID,FMaterialId,FBomId,FDemandQty,FOrderQty,FSugQty,FFirmQty,FDemandDate,FPlanStartDate",
+        "db_tables": ["T_PLN_PLANORDER", "T_PLN_PLBOMENTRY", "T_PLN_PLCOBYENTRY", "T_PLN_PLANORDER_A"],
+        "business_rules": {"类型": "单据"},
+    },
+    "MRP_REQUIREMENTORDER": {
+        "name": "组织间需求单(MRP模型)",
+        "alias": ["组织间需求单MRP模型", "MRP组织间需求单"],
+        "desc": "计划管理-组织间需求单(MRP模型)（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,Push,HandClose,HandUnClose,CancelAssign。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproveDate,FApproverId,FDescription,FBillTypeID,FMaterialId,FBomId,FDemandQty,FFirmQty,FDemandDate,FFirmFinishDate,FDemandOrgId,FSupplyOrgId",
+        "db_tables": ["T_PLN_REQUIREMENTORDER"],
+        "business_rules": {"类型": "单据"},
+    },
+    "MRP_BUSINESSMODEL": {
+        "name": "MRP算法模型",
+        "alias": ["MRP算法模型", "MRP业务模型"],
+        "desc": "计划管理-MRP算法模型（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：Delete,View,Draft,Save,Submit,Audit,UnAudit,Forbid,Enable,CancelAssign。",
+        "fields": "FDocumentStatus,FForbidStatus,FName,FNumber,FModifierId,FCreatorId,FCreateDate,FModifyDate,FDescription,FMrpPlugIn",
+        "db_tables": ["T_MRP_BIZMODEL", "T_MRP_BIZMODELENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "MRP_LOGICUNIT": {
+        "name": "MRP逻辑模型",
+        "alias": ["MRP逻辑模型"],
+        "desc": "计划管理-MRP逻辑模型（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：Delete,View,Draft,Save,Submit,Audit,UnAudit,Forbid,Enable,CancelAssign。",
+        "fields": "FDocumentStatus,FForbidStatus,FName,FNumber,FModifierId,FCreatorId,FCreateDate,FModifyDate,FDescription,FLogicUnit",
+        "db_tables": ["T_MRP_LOGICUNIT", "T_MRP_LOGICUNITENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "MRP_DATAPOLICY": {
+        "name": "MRP数据模型",
+        "alias": ["MRP数据模型"],
+        "desc": "计划管理-MRP数据模型（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：Delete,View,Draft,Save,Submit,Audit,UnAudit,Forbid,Enable,CancelAssign。",
+        "fields": "FDocumentStatus,FForbidStatus,FName,FNumber,FModifierId,FCreatorId,FCreateDate,FModifyDate,FDescription,FDataPolicy,FSrcControlEntity,FSrcFormId,FDstFormId,FCanBuildLink,FDstFilter,FDstControlEntity",
+        "db_tables": ["T_MRP_DATAPOLICY", "T_MRP_DATAPOLICYENTRY", "T_MRP_DATAPOLICYCLASSENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "PLN_SIMUMRPBILL": {
+        "name": "计划模拟",
+        "alias": ["计划模拟", "MRP模拟"],
+        "desc": "计划管理-计划模拟（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Save,Delete。",
+        "fields": "FBillNo,FSIMUDATE,FSIMUSTATUS,FPlanSchemaId,FDAYSPAN,FSIMUUSERID,FApproverId,FApproveDate,FCreatorId,FModifyDate,FModifierId,FCreateDate,FCloseStatus,FCloseDate,FCloseId,FSimuEndDate,FDocumentStatus,FDescription",
+        "db_tables": ["T_PLN_SIMUMRPBILL", "T_PLN_SIMUMRPBILLENTRY", "T_PLN_SIMUMRPODENTRY", "T_PLN_SIMUMRPRLDETAIL"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MRPPeriodPlan": {
+        "name": "MRP周计划",
+        "alias": ["MRP周计划"],
+        "desc": "计划管理-MRP周计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：仅查询。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "MRP_RESERVELINK": {
+        "name": "预留关系(MRP模型)",
+        "alias": ["预留关系MRP模型", "MRP预留关系"],
+        "desc": "计划管理-预留关系(MRP模型)（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,Push。",
+        "fields": "FDEMANDORGID,FDEMANDFORMID,FPARENTINTERID,FPARENTBILLNO,FPARENTENTRYID,FMATERIALID,FDEMANDDATE,FPRIORITY,FPARENTFORMID,FDemandENTRYID,FDEMANDINTERID,FDEMANDBILLNO,FSRCINTERID,FSRCENTRYID,FSRCFORMID,FSRCBILLNO,FRESERVETYPE,FBOMENTRYID",
+        "db_tables": ["T_PLN_RESERVELINK", "T_PLN_RESERVELINKENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "MRP_RESERVELINK_SNAPSHOT": {
+        "name": "预留关系(快照模型)",
+        "alias": ["预留关系快照模型", "MRP预留关系快照"],
+        "desc": "计划管理-预留关系(快照模型)（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：基础资料。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,Push。",
+        "fields": "FDEMANDORGID,FDEMANDFORMID,FPARENTINTERID,FPARENTBILLNO,FPARENTENTRYID,FMATERIALID,FDEMANDDATE,FPRIORITY,FPARENTFORMID,FDemandENTRYID,FDEMANDINTERID,FDEMANDBILLNO,FSRCINTERID,FSRCENTRYID,FSRCFORMID,FSRCBILLNO,FRESERVETYPE,FBOMENTRYID",
+        "db_tables": ["T_MRP_RESERVELINK", "T_MRP_RESERVELINKENTRY"],
+        "business_rules": {"类型": "基础资料"},
+    },
+    "PLN_PLANSCHEME_HIS": {
+        "name": "运算方案",
+        "alias": ["运算方案", "MRP运算方案"],
+        "desc": "计划管理-运算方案（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,View,Draft,Save,Submit,Audit,UnAudit,Forbid,Enable,CancelAssign。",
+        "fields": "FDocumentStatus,FForbidStatus,FName,FNumber,FDescription,FCreateOrgId,FUseOrgId,FCreatorId,FModifierId,FCreateDate,FModifyDate,FForbidderId,FApproverId,FForbidDate,FApproveDate,FPlanHorizon,FPHTimeUnit,FPlanModel",
+        "db_tables": ["T_PLN_MRPOPTION", "T_PLN_MRPDEMANDOPTION", "T_PLN_MRPSTOCKOPTION", "T_PLN_MRPOTHEROPTION", "T_PLN_MRPMERGEOPTION", "T_PLN_MRPRELEASEOPTION", "T_PLN_MRPCALCOPTION", "T_PLN_MRPSUPPLYOPTION", "T_PLN_MRPPLANAREAOPTION", "T_PLN_MRPDSOPTIONENTRY", "T_PLN_MRPDSOPTION"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REM_FeedMtrlPlan": {
+        "name": "生产线领送料计划",
+        "alias": ["生产线领送料计划", "领送料计划"],
+        "desc": "计划管理-生产线领送料计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproverId,FApproveDate,FCancelId,FCancelDate,FCancelStatus,FProductOrgId,FBillTypeID,FProductLineId,FProductLineLocId,FMaterialId,FAssistFlex,FBomId",
+        "db_tables": ["T_REM_FEEDMTRLPLAN"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REM_IndepenReqPlan": {
+        "name": "生产线独立需求计划",
+        "alias": ["生产线独立需求计划", "独立需求计划"],
+        "desc": "计划管理-生产线独立需求计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproveDate,FApproverId,FPrdOrgId,FBillDate,FMaterialId,FProductLineId,FNeedDate,FEndDate,FRequiredQuantity,FArrangeFrancisQuantity,FNeedOrgId,FBomId",
+        "db_tables": ["T_REM_IndepenReqPlan"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REM_MixedFlowPlan": {
+        "name": "生产线混流计划",
+        "alias": ["生产线混流计划", "混流计划"],
+        "desc": "计划管理-生产线混流计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproveDate,FApproverId,FBillTypeID,FPrdOrgId,FBillDate,FOnlineQuantity,FOfflineQuantity,FPassedQuantity,FScrapQuantity,FPassedSelectQuantity,FScrapSelectQuantity,FScrapInQuantity",
+        "db_tables": ["T_REM_MixedFlowPlan"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REM_ProdMainDayPlan": {
+        "name": "生产线主线日计划",
+        "alias": ["生产线主线日计划", "主线日计划"],
+        "desc": "计划管理-生产线主线日计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push。",
+        "fields": "FBillNo,FDocumentStatus,FApproverId,FApproveDate,FModifierId,FCreateDate,FCreatorId,FModifyDate,FCancelDate,FCanceler,FCancelStatus,FDescription,FPrdOrgId,FProductLineId,FBillTypeID,FPlanGeneDate,FComputerId,FValidFlag",
+        "db_tables": ["T_REM_ProdMainDayPlan", "T_REM_ProdMainDayPlanEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REM_ProdSubDayPlan": {
+        "name": "生产线子线日计划",
+        "alias": ["生产线子线日计划", "子线日计划"],
+        "desc": "计划管理-生产线子线日计划（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push。",
+        "fields": "FBillNo,FDocumentStatus,FApproverId,FApproveDate,FModifierId,FCreateDate,FCreatorId,FModifyDate,FCancelDate,FCanceler,FCancelStatus,FDescription,FPrdOrgId,FProductLineId,FBillTypeID,FPlanGeneDate,FComputerId,FValidFlag",
+        "db_tables": ["T_REM_ProdSubDayPlan", "T_REM_ProdSubDayPlanEntry"],
+        "business_rules": {"类型": "单据"},
+    },
+    "SIM_PLANORDER": {
+        "name": "模拟计划订单",
+        "alias": ["模拟计划订单", "MRP模拟计划订单"],
+        "desc": "计划管理-模拟计划订单（FormId 来自反编译 MFGFormIdConst.cs + 本机真机 QueryBusinessInfo 实测）。类型：单据。真机标准操作：Delete,Draft,Save,View,Submit,Audit,UnAudit,CancelAssign,Push。",
+        "fields": "FBillNo,FDocumentStatus,FCreatorId,FCreateDate,FModifierId,FModifyDate,FApproveDate,FApproverId,FDescription,FBillTypeID,FMaterialId,FBomId,FDemandQty,FOrderQty,FSugQty,FFirmQty,FDemandDate,FPlanStartDate",
+        "db_tables": ["T_SIM_PLANORDER", "T_SIM_PLBOMENTRY", "T_SIM_PLCOBYENTRY", "T_SIM_PLANORDER_A"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MRPCalDetailRpt": {
+        "name": "MRP运算结果明细表",
+        "alias": ["MRP运算结果明细表", "MRP运算结果明细"],
+        "desc": "计划管理-MRP运算结果明细表（ApiDoc 权威 FormId=PLN_MRPCalDetailRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MRPCalSummaryRpt": {
+        "name": "MRP运算结果汇总表",
+        "alias": ["MRP运算结果汇总表", "MRP运算结果汇总"],
+        "desc": "计划管理-MRP运算结果汇总表（ApiDoc 权威 FormId=PLN_MRPCalSummaryRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MTOINVConvert": {
+        "name": "MTO库存调整",
+        "alias": ["MTO库存调整"],
+        "desc": "计划管理-MTO库存调整（ApiDoc 权威 FormId=PLN_MTOINVConvert）。类型：单据。",
+        "fields": "FMaterialId,FQty,FBillTypeID",
+        "db_tables": ["T_PLN_MTOINVCONVERT", "T_PLN_MTOINVCONVERTENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MTOINVRelease": {
+        "name": "MTO库存释放",
+        "alias": ["MTO库存释放"],
+        "desc": "计划管理-MTO库存释放（ApiDoc 权威 FormId=PLN_MTOINVRelease）。类型：单据。",
+        "fields": "FMaterialId,FQty,FBillTypeID",
+        "db_tables": ["T_PLN_MTOINVRELEASE", "T_PLN_MTOINVRELEASEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_MtrlSubSuggestionRpt": {
+        "name": "物料替代建议表",
+        "alias": ["物料替代建议表", "物料替代建议"],
+        "desc": "计划管理-物料替代建议表（ApiDoc 权威 FormId=PLN_MtrlSubSuggestionRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MtrlSupplyDemandDetailRpt": {
+        "name": "物料供需明细表",
+        "alias": ["物料供需明细表", "物料供需明细"],
+        "desc": "计划管理-物料供需明细表（ApiDoc 权威 FormId=PLN_MtrlSupplyDemandDetailRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MtrlSupplyDemandExpRpt": {
+        "name": "MRP例外信息查询表",
+        "alias": ["MRP例外信息查询表", "MRP例外信息查询"],
+        "desc": "计划管理-MRP例外信息查询表（ApiDoc 权威 FormId=PLN_MtrlSupplyDemandExpRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_MtrlSupplyDemandRpt": {
+        "name": "物料供需汇总表",
+        "alias": ["物料供需汇总表", "物料供需汇总"],
+        "desc": "计划管理-物料供需汇总表（ApiDoc 权威 FormId=PLN_MtrlSupplyDemandRpt）。类型：报表。报表对象走 kingdee_query_report（GetSysReportData），不支持新增/删除/提交/审核。 报表类无业务数据表。",
+        "fields": "FBillNo,FDocumentStatus",
+        "db_tables": [],
+        "business_rules": {"类型": "报表"},
+    },
+    "PLN_PLANAREA": {
+        "name": "计划区",
+        "alias": ["计划区"],
+        "desc": "计划管理-计划区（ApiDoc 权威 FormId=PLN_PLANAREA）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_PLN_PLANAREA", "T_PLN_PLANAREA_W"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_PLANSCHEME": {
+        "name": "计划方案",
+        "alias": ["计划方案"],
+        "desc": "计划管理-计划方案（ApiDoc 权威 FormId=PLN_PLANSCHEME）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_PLN_MRPOPTION", "T_PLN_MRPDEMANDOPTION"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_PRIORITYCALCULATION": {
+        "name": "优先级计算参数",
+        "alias": ["优先级计算参数"],
+        "desc": "计划管理-优先级计算参数（ApiDoc 权威 FormId=PLN_PRIORITYCALCULATION）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_PLN_PRIORITYOPT", "T_PLN_PRIORITYOPTENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_REQUIREMENTORDER": {
+        "name": "组织间需求单",
+        "alias": ["组织间需求单"],
+        "desc": "计划管理-组织间需求单（ApiDoc 权威 FormId=PLN_REQUIREMENTORDER）。类型：单据。",
+        "fields": "FMaterialId,FBillTypeID",
+        "db_tables": ["T_PLN_REQUIREMENTORDER"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_RESERVE": {
+        "name": "预留单",
+        "alias": ["预留单"],
+        "desc": "计划管理-预留单（ApiDoc 权威 FormId=PLN_RESERVE）。类型：单据。",
+        "fields": "FCancelStatus",
+        "db_tables": ["T_PLN_RESERVEBILL", "T_PLN_RESERVEBILLENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "PLN_SUPPLYMANAGER": {
+        "name": "供应来源",
+        "alias": ["供应来源"],
+        "desc": "计划管理-供应来源（ApiDoc 权威 FormId=PLN_SUPPLYMANAGER）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_PLN_SUPPLYMANAGE", "T_PLN_SUPPLYMANAGEENTRY"],
+        "business_rules": {"类型": "单据"},
+    },
+    "REQ_WRITEOFFSCHEME": {
+        "name": "预测冲销方案",
+        "alias": ["预测冲销方案"],
+        "desc": "计划管理-预测冲销方案（ApiDoc 权威 FormId=REQ_WRITEOFFSCHEME）。类型：单据。",
+        "fields": "FName,FNumber",
+        "db_tables": ["T_REQ_WRITEOFFSCHEME", "T_REQ_WRITEOFFRELATION"],
+        "business_rules": {"类型": "单据"},
+    },
 }
 
 
@@ -1618,8 +3000,45 @@ FORM_CATALOG = {
 # 通用工具函数
 # ─────────────────────────────────────────────
 
+def _env_cfg(name: str, default: str = "") -> str:
+    """统一读取连接配置：优先 ``KINGDEE_<NAME>``，回退 ``KD_<NAME>``。
+
+    用途：统一本包（kingdee-mcp，账号密码登录）与 kingdee-k3cloud（uvx，AppSecret）
+    两套环境变量命名（``KINGDEE_*`` / ``KD_*``），让同一份凭据在哪套约定下都能被识别，
+    也便于 e2e 测试直接读环境变量而不必依赖 mcp.json。
+
+    注意：仅统一「连接配置」的命名解析，不统一「鉴权方式」——
+    kingdee-mcp 始终用账号密码登录（ValidateUser），KD_* 里若只配了 AppSecret 仍无效。
+    """
+    return os.getenv(f"KINGDEE_{name}") or os.getenv(f"KD_{name}", default)
+
+
+def _normalize_username(user: str, domain: str, mode: str) -> str:
+    """按金蝶「域用户身份」官方规则整理 ValidateUser 的 username 参数。
+
+    官方配置指南（developer.kingdee.com/questions/8316/answers/11816）：
+      应用服务器在域   -> 域用户字段可只填「域用户名」；
+      应用服务器不在域 -> 域用户字段必须填「域名\\域用户名」；
+      登录时用户名需与该字段「完全一致」，密码填域密码。
+
+    因此：
+      - password 模式：原样返回，保持既有行为零回归；
+      - domain 模式且 user 已含 \\ / @ / /：视为用户已按 K3Cloud 域用户字段填好，原样返回；
+      - domain 模式且给了 KINGDEE_DOMAIN：拼成 DOMAIN\\user；
+      - domain 模式且未给域名：原样返回（应用服务器在域，可省略域名）。
+    """
+    if mode != "domain" or not user:
+        return user
+    if "\\" in user or "@" in user or "/" in user:
+        return user
+    return f"{domain}\\{user}" if domain else user
+
+
 def _url(ep_key: str) -> str:
-    return SERVER_URL.rstrip("/") + "/" + _EP[ep_key]
+    # 动态读取服务器地址：避免模块 import 时把环境变量定格为全局，
+    # 从而抗住测试间 monkeypatch 污染 / 凭据晚注入导致的地址错误。
+    base = _env_cfg("SERVER_URL") or SERVER_URL
+    return base.rstrip("/") + "/" + _EP[ep_key]
 
 
 async def _login() -> str:
@@ -1631,12 +3050,22 @@ async def _login() -> str:
     真实用户权限，报表等依赖数据权限的查询会受应用授权范围限制。
     """
     global _session_id
-    if not PASSWORD:
+    # 动态读取凭据：兼容「运行时才注入 KINGDEE_*/KD_* 环境变量」的场景
+    # （如 e2e 测试从 mcp.json 加载凭据晚于 server 模块 import），
+    # 避免模块级 PASSWORD/ACCT_ID/USERNAME 全局在 import 时被捕获导致登录失败。
+    _acct = _env_cfg("ACCT_ID") or ACCT_ID
+    _mode = _env_cfg("AUTH_MODE") or AUTH_MODE
+    _domain = _env_cfg("DOMAIN") or DOMAIN
+    _user = _normalize_username(_env_cfg("USERNAME") or USERNAME, _domain, _mode)
+    _password = _env_cfg("PASSWORD") or PASSWORD
+    _lcid_raw = _env_cfg("LCID")
+    _lcid = int(_lcid_raw) if _lcid_raw else LCID
+    if not (_acct and _user and _password):
         raise RuntimeError(
-            "未配置 KINGDEE_PASSWORD，无法登录。本服务仅支持账号密码登录"
-            "（ValidateUser），请在环境变量中设置金蝶账号的登录密码。"
+            "未配置 KINGDEE_ACCT_ID / KINGDEE_USERNAME / KINGDEE_PASSWORD（或 KD_* 同名词），无法登录。"
+            "本服务仅支持账号密码登录（ValidateUser），请设置金蝶账号的登录凭据。"
         )
-    payload = {"parameters": [ACCT_ID, USERNAME, PASSWORD, LCID]}
+    payload = {"parameters": [_acct, _user, _password, _lcid]}
     # 💡 REMEMBER: httpx 0.28+ 默认 HTTP/2，金蝶不支持，必须显式传 http1=True，否则全 502
     async with httpx.AsyncClient(timeout=30, proxy=None,
                                   transport=httpx.AsyncHTTPTransport(http1=True)) as client:
@@ -1650,7 +3079,15 @@ async def _login() -> str:
         if isinstance(data, dict) and data.get("kd_error"):
             raise RuntimeError(f"金蝶登录失败(非JSON响应): {data.get('message')}")
         if data.get("LoginResultType") != 1:
-            raise RuntimeError(f"金蝶登录失败: {data.get('Message', '未知错误')}")
+            msg = data.get("Message", "未知错误")
+            hint = ""
+            if _mode == "domain" and data.get("LoginResultType") in (0, -1):
+                hint = (
+                    " [域账号登录排查] ①数据中心是否已启用「域用户身份」认证方式；"
+                    "②该用户的「个人信息-域用户」字段是否与 KINGDEE_USERNAME 完全一致；"
+                    "③应用服务器能否联系域控（不在域时域名不能省，需写 域名\\用户名）。"
+                )
+            raise RuntimeError(f"金蝶登录失败: {msg}{hint}")
         _session_id = data["KDSVCSessionId"]
         return _session_id
 
@@ -2355,6 +3792,39 @@ class SaveInput(BaseModel):
     is_delete_entry: bool = Field(default=True, description="是否删除未传内码的分录，修改时建议设为 false")
 
 
+class VoucherEntryInput(BaseModel):
+    """凭证分录的友好描述（业务语言，不含任何金蝶内部字段名）。"""
+    account: str = Field(..., description="科目 FNumber，如 '1601'")
+    explanation: str = Field(default="", description="摘要")
+    debit: float = Field(default=0.0, description="借方金额（与 credit 二选一）")
+    credit: float = Field(default=0.0, description="贷方金额（与 debit 二选一）")
+    currency: str = Field(default="PRE001", description="币别 FNumber")
+    exchange_rate_type: str = Field(default="HLTX01_SYS", description="汇率类型 FNumber")
+    exchange_rate: float = Field(default=1.0, description="汇率")
+    dimensions: dict = Field(
+        default_factory=dict,
+        description="核算维度（业务语义，三选一）："
+                    "{'supplier':'供应商A'} 维度类型+业务名/编码(MCP自动解析Flex位与FID) / "
+                    "{'supplier':123} 维度类型+已知FID / "
+                    "{'Flex4':123} 已是Flex位+FID(跳过动态解析)；"
+                    "自由科目（无维度要求）传 {} 或不传即可",
+    )
+
+
+class CreateVoucherInput(BaseModel):
+    """kingdee_create_voucher 的入参：只描述业务，由 MCP 生成正确的金蝶 Save JSON。"""
+    entries: list = Field(..., min_length=1, description="至少一条分录（VoucherEntryInput）")
+    book: str = Field(default="001", description="账簿 FNumber")
+    org: str = Field(default="100", description="组织 FNumber")
+    voucher_group: str = Field(default="PRE001", description="凭证字 FNumber")
+    voucher_group_no: str = Field(default="18", description="凭证号段")
+    doc_date: str = Field(..., description="业务日期 YYYY-MM-DD[...]，用于推导会计期间（须为打开期间）")
+    year: Optional[int] = Field(default=None, description="会计年（覆盖推导值）")
+    period: Optional[int] = Field(default=None, description="会计期（覆盖推导值）")
+    status: str = Field(default="Z", description="单据状态，默认 Z=创建/未审核（可删改）")
+    currency: str = Field(default="PRE001", description="本位币 FNumber")
+
+
 class BillIdsInput(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     form_id: str = Field(..., description="单据类型标识")
@@ -2900,18 +4370,64 @@ BILL_TEMPLATES: dict[str, dict] = {
         ],
     },
     "PUR_PurchaseOrder": {
-        "_desc": "采购订单。FPurchaseOrgId 必填；供应商 FSupplierId；分录 FPurchaseOrderEntry 含 FMaterialId/FUnitID/FQty/FPrice/FTaxPrice/FTaxRate。",
+        "_desc": "采购订单。FPurchaseOrgId 必填；供应商 FSupplierId；业务类型 FBusinessType(FNumber=CG)；分录 key 必须是 FPOOrderEntry（非 PropertyName 的 POOrderEntry，也非 FPurchaseOrderEntry）含 FMaterialId/FUnitID/FPriceUnitId/FStockUnitID/FEntrySettleOrgId/FQty/FPrice/FTaxPrice/FTaxRate。",
         "FBillTypeID": {"FNumber": "CGDD01_SYS"},
         "FPurchaseOrgId": {"FNumber": "100"},
+        "FBusinessType": {"FNumber": "CG"},
         "FSupplierId": {"FNumber": "<供应商编码>"},
-        "FPurchaseOrderEntry": [
+        "FPOOrderEntry": [
             {
                 "FMaterialId": {"FNumber": "<物料编码>"},
                 "FUnitID": {"FNumber": "<采购单位>"},
+                "FPriceUnitId": {"FNumber": "<计价单位>"},
+                "FStockUnitID": {"FNumber": "<库存单位>"},
+                "FEntrySettleOrgId": {"FNumber": "100"},
                 "FQty": 1,
                 "FPrice": 0.01,
                 "FTaxPrice": 0.01,
                 "FTaxRate": 13,
+            }
+        ],
+    },
+    "GL_VOUCHER": {
+        "_desc": "总账凭证（记账凭证）。⚠️关键坑：(1)字段名用元数据 Key（带 F 前缀），金额=FDEBIT/FCREDIT、方向=FDC 字符串 '1'(借)/'-1'(贷)，勿用视图返回的 DEBIT/DC；(2)分录节点 key 必须是 FEntity；(3)辅助核算维度科目(如 2202 应付账款)必须在 FDetailID 给合法 FlexN 维度，否则该分录被静默丢弃→借贷不等；(4)现金/银行科目(1001/1002)还需录现金流量项目；(5)期间须为打开期间（已结账期间报'不允许录入已结账期间'）。下方为已验证可落库的骨架（借/贷均记 1601 固定资产，带 Flex10 资产类别维度），替换金额与科目即可；真实配对时维度科目请改用合法 FDetailID。",
+        "FAccountBookID": {"FNumber": "001"},
+        "FDate": "2020-02-28T00:00:00",
+        "FVOUCHERGROUPID": {"FNumber": "PRE001"},
+        "FVOUCHERGROUPNO": "18",
+        "FDocumentStatus": "Z",
+        "FBASECURRENCYID": {"FNumber": "PRE001"},
+        "FACCBOOKORGID": {"FNumber": "100"},
+        "FYEAR": 2020,
+        "FPERIOD": 2,
+        "FDEBITTOTAL": 100,
+        "FCREDITTOTAL": 100,
+        "FEntity": [
+            {
+                "FEXPLANATION": "借-固定资产",
+                "FACCOUNTID": {"FNumber": "1601"},
+                "FCURRENCYID": {"FNumber": "PRE001"},
+                "FEXCHANGERATETYPE": {"FNumber": "HLTX01_SYS"},
+                "FEXCHANGERATE": 1,
+                "FDEBIT": 100,
+                "FCREDIT": 0,
+                "FDC": "1",
+                "FAMOUNTFOR": 100,
+                "FAmount": 100,
+                "FDetailID": {"Flex10": {"Id": 3}}
+            },
+            {
+                "FEXPLANATION": "贷-固定资产",
+                "FACCOUNTID": {"FNumber": "1601"},
+                "FCURRENCYID": {"FNumber": "PRE001"},
+                "FEXCHANGERATETYPE": {"FNumber": "HLTX01_SYS"},
+                "FEXCHANGERATE": 1,
+                "FDEBIT": 0,
+                "FCREDIT": 100,
+                "FDC": "-1",
+                "FAMOUNTFOR": 100,
+                "FAmount": 100,
+                "FDetailID": {"Flex10": {"Id": 3}}
             }
         ],
     },
@@ -2968,7 +4484,57 @@ async def kingdee_validate_bill(params: SaveInput) -> str:
                 if miss:
                     entry_issues.append({"entry": entry_name, "row": idx, "missing_required": miss})
 
-        ok = (len(missing_required) == 0 and len(entry_issues) == 0)
+        # —— 服务端真实校验（核心修复）——
+        # 上面的静态检查只比对元数据必填项，无法感知辅助核算维度(FDetailID)、借贷平衡等
+        # 运行期约束，导致「静态 ok 但 save 报 借贷不等/分录不合法」的信任危机。
+        # 这里改调 K3 的 Validate 操作，把运行期错误在保存前暴露出来。
+        # 若服务端校验不可用（网络/权限），降级为静态结果并标注 ran=false，不阻塞校验本身。
+        server_errors: list = []
+        server_validate_ok: Optional[bool] = True
+        try:
+            real = await _post_raw("validate", params.form_id, fixed)
+            server_errors = _parse_kingdee_errors(real)
+            rs = real.get("Result", real) if isinstance(real, dict) else {}
+            st = rs.get("ResponseStatus", {})
+            server_validate_ok = isinstance(st, dict) and st.get("IsSuccess", True)
+        except Exception:
+            server_validate_ok = None  # 服务端校验未执行（如网络/权限问题）
+
+        # —— GL 凭证专用本地业务校验 ——
+        # 实测确认：K3 的 DynamicFormService.Validate 对 GL 凭证的「借贷不平 / 分录维度缺失」
+        # 是放行的（返回 IsSuccess:true），只有 Save 才报。为兑现「validate 拦截 save 会炸的事」，
+        # 这里在保存前做本地业务校验（无需再打一次网络）：
+        #   1) 每条分录必须携带合法 FDetailID（自由科目也需空组合），否则 K3 保存时丢弃该分录；
+        #   2) 所有分录 FDEBIT 合计 == FCREDIT 合计。
+        gl_local_errors: list = []
+        if params.form_id == "GL_VOUCHER":
+            entries = fixed.get("FEntity")
+            if isinstance(entries, list):
+                t_debit = t_credit = 0.0
+                for idx, ent in enumerate(entries):
+                    if not isinstance(ent, dict):
+                        continue
+                    if not ent.get("FDetailID"):
+                        gl_local_errors.append({
+                            "message": f"第{idx+1}行分录缺少 FDetailID，K3 保存时会丢弃该分录（导致借贷不平/分录不合法）",
+                            "reason": "GL 每个分录都必须携带合法 FDetailID；自由科目也需空组合，否则 K3 丢弃该分录",
+                            "suggestion": "补充 FDetailID：维度科目给对应 FlexN:Id；自由科目给空组合（如 {\"Flex10\":{\"Id\":0}} 或参考 kingdee_get_bill_template GL_VOUCHER）",
+                        })
+                    try:
+                        t_debit += float(ent.get("FDEBIT") or 0)
+                        t_credit += float(ent.get("FCREDIT") or 0)
+                    except (TypeError, ValueError):
+                        pass
+                if abs(t_debit - t_credit) > 1e-6:
+                    gl_local_errors.append({
+                        "message": f"借贷不平衡：借方合计 {t_debit} ≠ 贷方合计 {t_credit}",
+                        "reason": "分录借方合计与贷方合计不相等（或被丢弃的分录导致有效借贷合计为 0）",
+                        "suggestion": "确认每条分录 FDEBIT/FCREDIT 已正确填写且借贷合计相等",
+                    })
+
+        ok = (len(missing_required) == 0 and len(entry_issues) == 0
+              and server_validate_ok is not False and not gl_local_errors)
+        display_errors = list(server_errors) + gl_local_errors
         suggestions = []
         if missing_required:
             suggestions.append(f"补齐顶层必填字段：{', '.join(missing_required)}")
@@ -2977,6 +4543,9 @@ async def kingdee_validate_bill(params: SaveInput) -> str:
                 suggestions.append(f"{ei['entry']} 第{ei['row']}行缺失必填：{', '.join(ei['missing_required'])}")
         if fixes:
             suggestions.append(f"保存时将自动修正 {len(fixes)} 处字段名（详见 auto_fixes）")
+        for se in display_errors:
+            extra = f" —— {se.get('suggestion')}" if se.get("suggestion") else ""
+            suggestions.append(f"[校验] {se.get('message')}{extra}")
 
         return _fmt({
             "ok": ok,
@@ -2984,8 +4553,14 @@ async def kingdee_validate_bill(params: SaveInput) -> str:
             "auto_fixes": fixes,
             "missing_required": missing_required,
             "entry_issues": entry_issues,
+            "server_validate": {
+                "ran": server_validate_ok is not None,
+                "ok": server_validate_ok if server_validate_ok is not None else "unknown",
+                "errors": server_errors,
+            },
+            "gl_checks": gl_local_errors,
             "suggestions": suggestions,
-            "tip": "校验通过，可直接调用 kingdee_save_bill；如有缺失请补齐后重试" if ok else "请按 suggestions 修正后再保存",
+            "tip": "校验通过（含服务端校验 + GL 业务校验），可直接调用 kingdee_save_bill" if ok else "请按 suggestions 修正后再保存",
         })
     except Exception as e:
         return _err(e, op="validate")
@@ -3002,7 +4577,7 @@ async def kingdee_get_bill_template(form_id: str) -> str:
     返回该表单的正确字段名、必填项、分录必填字段组成的 model 示例，AI 只需替换占位符填业务数据，
     跳过字段摸索。占位符形如 <客户编码>。保存前建议再用 kingdee_validate_bill 校验。
 
-    支持的 form_id：SAL_Quotation / SAL_SaleOrder / PUR_PurchaseOrder（其它表单返回提示）。
+    支持的 form_id：SAL_Quotation / SAL_SaleOrder / PUR_PurchaseOrder / GL_VOUCHER（其它表单返回提示）。
     """
     try:
         tpl = BILL_TEMPLATES.get(form_id)
@@ -3022,6 +4597,88 @@ async def kingdee_get_bill_template(form_id: str) -> str:
         })
     except Exception as e:
         return _err(e, op="get_bill_template")
+
+
+@mcp.tool(
+    name="kingdee_create_voucher",
+    annotations={"title": "创建总账凭证（确定性）", "readOnlyHint": False, "destructiveHint": False,
+                 "idempotentHint": False, "openWorldHint": False}
+)
+async def kingdee_create_voucher(params: CreateVoucherInput) -> str:
+    """确定性创建总账凭证（GL_VOUCHER）——调用方无需知道任何金蝶内部字段名。
+
+    这是「业务型 MCP」与「API 包装器」的分水岭：调用方只描述业务，MCP 内部自动完成
+    字段映射(FDEBIT/FCREDIT/FDC) → 维度映射(FDetailID 最小 flex 对象) → 借贷平衡校验
+    → 会计期间推导 → 服务端 Validate → Save → 反查验证 的全链路，把这次测试踩过的坑
+    （查询字段≠Save字段、FDetailID 组合Id导致反序列化失败、借贷不等）全部内置消化。
+
+    与 kingdee_save_bill 的关系：save_bill 要求调用方自己拼金蝶 Save 字段（易踩坑）；
+    本工具在 save_bill 之上提供一层「业务确定性」封装，适合同一业务反复、可重复、可验证地创建。
+
+    入参（友好语义，见 CreateVoucherInput）：
+    - entries：分录列表，每条 {account, explanation?, debit?, credit?, currency?, dimensions?}
+        * account：科目 FNumber，如 "1601" / "2202.01"
+        * debit/credit：借贷二选一
+        * dimensions：核算维度（业务语义，Agent 无需知道 Flex/FDetailID）
+            - {"supplier":"供应商A"} 维度类型 + 业务名/编码，MCP 自动查科目→维度方案→Flex位→FID
+            - {"supplier":123}      维度类型 + 已知 FID
+            - {"Flex4":123}         已是 Flex 位 + FID（跳过动态解析）
+          自由科目（无维度要求）传 {} 或不传即可
+    - doc_date：业务日期 YYYY-MM-DD[...]，用于推导会计期间（须为打开期间）
+    - book/org/voucher_group/voucher_group_no：账簿/组织/凭证字/凭证号段，默认 001/100/PRE001/18
+    - year/period：可覆盖推导出的会计年/期
+    - status：单据状态，默认 "Z"（创建/未审核，可删改）
+
+    返回：JSON，含 bill_id / bill_no / 反查结果 / tip。失败返回结构化错误（含 K3 原始 message）。
+    """
+    try:
+        from kingdee_mcp.builders.voucher import VoucherEntry, create_voucher
+
+        entries = [
+            VoucherEntry(
+                account=e.account,
+                explanation=e.explanation or "",
+                debit=float(e.debit or 0.0),
+                credit=float(e.credit or 0.0),
+                currency=e.currency or "PRE001",
+                exchange_rate_type=e.exchange_rate_type or "HLTX01_SYS",
+                exchange_rate=float(e.exchange_rate or 1.0),
+                dimensions=dict(e.dimensions or {}),
+            )
+            for e in params.entries
+        ]
+
+        view = await create_voucher(
+            entries=entries,
+            book=params.book,
+            org=params.org,
+            voucher_group=params.voucher_group,
+            voucher_group_no=params.voucher_group_no,
+            doc_date=params.doc_date,
+            year=params.year,
+            period=params.period,
+            status=params.status,
+            currency=params.currency,
+            verify=True,
+        )
+
+        rs = view.get("Result", view) if isinstance(view, dict) else {}
+        inner = rs.get("Result", rs) if isinstance(rs, dict) else rs
+        bill_id = (inner.get("Id") or inner.get("FID")
+                   or rs.get("Id") or rs.get("FID"))
+        bill_no = (inner.get("BillNo") or inner.get("FBillNo")
+                   or rs.get("BillNo") or rs.get("FBillNo"))
+        return _fmt({
+            "ok": True,
+            "bill_id": bill_id,
+            "bill_no": bill_no,
+            "verify": view,
+            "tip": "凭证已创建为草稿(Z)，可提交+审核后生效。dimensions 用业务语义即可"
+                   "（如 {'supplier':'供应商A'}），MCP 会自动查科目维度方案并定位 Flex 位与 FID；"
+                   "若账套元数据不可用会降级到速查表并告警。",
+        })
+    except Exception as e:
+        return _err(e, op="create_voucher")
 
 
 @mcp.tool(

@@ -127,8 +127,10 @@ uvx kingdee-mcp
 |------|------|------|
 | `KINGDEE_SERVER_URL` | 金蝶服务器地址（需包含 /k3cloud/） | `http://your-server/k3cloud/` |
 | `KINGDEE_ACCT_ID` | 账套ID | `your-acct-id` |
-| `KINGDEE_USERNAME` | 金蝶账号 | `your-username` |
-| `KINGDEE_PASSWORD` | 金蝶账号密码（ValidateUser 登录，必填） | `your-password` |
+| `KINGDEE_USERNAME` | 金蝶账号；域账号模式下填「域用户」字段的原值（如 `CONTOSO\zhangsan` 或 `zhangsan`） | `your-username` |
+| `KINGDEE_PASSWORD` | 金蝶账号密码；域账号模式下填**域密码**（ValidateUser 登录，必填） | `your-password` |
+| `KINGDEE_AUTH_MODE` | 认证方式：`password`（默认，金蝶命名用户）/ `domain`（金蝶「域用户身份」） | `password` |
+| `KINGDEE_DOMAIN` | 域名；仅 `domain` 模式且用户名未带 `\` / `@` / `/` 时自动拼成 `域名\用户名` | `CONTOSO` |
 | `MCP_SQLSERVER_HOST` | SQL Server 主机（可选，用于数据库探查） | `localhost` |
 | `MCP_SQLSERVER_PORT` | SQL Server 端口（默认 1433） | `1433` |
 | `MCP_SQLSERVER_DATABASE` | 数据库名 | `AIS20260309171043` |
@@ -146,6 +148,34 @@ uvx kingdee-mcp
 3. 重启 MCP 客户端。
 
 > 之所以改用账号密码，是因为账号密码(ValidateUser) 是以真实用户身份执行 WebAPI、会携带该用户自身的业务权限（含 WebApi 数据权限控制）；而第三方应用授权(LoginByAppSecret) 以应用身份登录、不携带真实用户权限，报表等依赖数据权限的查询会受应用授权范围限制，无法按用户权限正常执行。
+
+### AD 域账号（域用户身份）配置
+
+金蝶云星空**私有云**支持「域用户身份」认证，公有云不支持。需在金蝶端先完成配置：
+
+1. Administrator → 查询用户 → **业务操作-启用认证方式** → 勾选「域用户身份」；
+2. 勾选用户 → **业务操作-设置认证方式** → 勾选「域用户身份」；
+3. 用户修改 → 个人信息 →「域用户」按官方规则填写并「检查名称」：
+   - 金蝶应用服务器**在域**：只填域用户名，如 `zhangsan`；
+   - 金蝶应用服务器**不在域**：填 `域名\域用户名`，如 `CONTOSO\zhangsan`；
+4. 登录用户名必须与金蝶里「域用户」字段**完全一致**，密码填**域密码**。
+
+MCP 侧配置示例（应用服务器不在域）：
+
+```json
+"env": {
+  "KINGDEE_SERVER_URL": "http://your-server/k3cloud/",
+  "KINGDEE_ACCT_ID": "your-acct-id",
+  "KINGDEE_AUTH_MODE": "domain",
+  "KINGDEE_DOMAIN": "CONTOSO",
+  "KINGDEE_USERNAME": "zhangsan",
+  "KINGDEE_PASSWORD": "域密码"
+}
+```
+
+也可把 `KINGDEE_USERNAME` 直接配成 `CONTOSO\zhangsan`（此时无需 `KINGDEE_DOMAIN`）或 `zhangsan@CONTOSO`——已含 `\` / `@` 的值会原样传给金蝶，不再拼接。
+
+> **注意**：官方资料只说明了客户端「域用户身份」配置，未明确 WebAPI `ValidateUser` 是否走同一条认证链。若上面配置登录失败，先用探测脚本确认 `zhangsan` / `CONTOSO\zhangsan` / `zhangsan@CONTOSO` 哪种写法能返回 `LoginResultType=1`，再决定取值；不要用 LDAP 校验后换成集成账号执行，那会丢失真实用户的数据权限。
 
 ## 可用工具列表
 

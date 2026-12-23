@@ -1,7 +1,7 @@
 {
  "generated_at": "2026-08-07 17:57:58",
- "acct_id": "6979ac7e5959f4",
- "server": "http://192.168.1.77/k3cloud/",
+ "acct_id": "<ACCT_ID>",
+ "server": "http://your-server/k3cloud/",
  "total": 1076,
  "enabled": 1055,
  "disabled": 21,

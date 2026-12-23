@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-深圳智联电梯 黄金测试数据集 —— K3 真机运行器。
+示例公司 黄金测试数据集 —— K3 真机运行器。
 
 模式：
   MODE="validate" 仅用 kingdee_validate_bill 校验 9 张推导凭证（不落库），

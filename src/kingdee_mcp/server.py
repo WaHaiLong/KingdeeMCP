@@ -6581,7 +6581,7 @@ async def kingdee_query_loan_balance(params: QueryInput) -> str:
     对应金蝶 ApiDoc「人人报销 → 历史借款余额」模块，FormId: ER_HistoricalLoanBalance。
     用于查询员工/部门的借款余额快照，支持按状态、申请人、日期筛选。
 
-    ⚠️ 环境注意：该单据在部分账套（如芯之蝶测试账套 <ACCT_ID>）未启用，
+    ⚠️ 环境注意：该单据在部分账套（如某测试账套 <ACCT_ID>）未启用，
     kingdee_get_fields 会返回「未知表单」。本工具代码已就绪，待目标账套启用该模块后即可连真机使用；
     字段 Key 以金蝶标准元数据为准，若实测报「字段不存在」请先用 kingdee_get_fields 复核。
 
@@ -8822,7 +8822,7 @@ class ReportQueryInput(BaseModel):
                     "FBALANCELEVEL=0 表示全部级次，但此时必须 FSHOWFULLNAME=true 才能避开"
                     "AccountBalanceStatement.UpdateAcctName 的 PadLeft(-N) 崩溃。"
                     "💡 0 行结果不代表查询失败——可能是该账簿/期间 T_GL_BALANCE 本身无数据"
-                    "（如芯之蝶账套 book '001' 金蝶蓝海科技 只有 2020 年演示数据，2026 年返回 0 行是正常）。",
+                    "（如测试账套 book '001' 金蝶蓝海科技 只有 2020 年演示数据，2026 年返回 0 行是正常）。",
     )
 
 

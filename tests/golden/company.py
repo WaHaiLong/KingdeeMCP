@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-深圳智联电梯科技有限公司 —— 黄金测试数据集（Golden Test Dataset）
+示例科技有限公司 —— 黄金测试数据集（Golden Test Dataset）
 
 设计目标（对应 ERP Business MCP 的 L3 验收）：
     模拟一家公司 → 业务事件 → 推导凭证 → 与 K3 真实报表逐项比对。

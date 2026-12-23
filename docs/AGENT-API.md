@@ -42,7 +42,7 @@
 |------|------|
 | `MCP_SQLSERVER_HOST` | SQL Server 主机名 |
 | `MCP_SQLSERVER_PORT` | 端口，默认 1433 |
-| `MCP_SQLSERVER_DATABASE` | 数据库名，如 `AIS20260309171043` |
+| `MCP_SQLSERVER_DATABASE` | 数据库名，如 `your-database-name` |
 | `MCP_SQLSERVER_USER` | 用户名 |
 | `MCP_SQLSERVER_PASSWORD` | 密码 |
 

@@ -4,7 +4,7 @@
 - **整理人**：温书成（文档与发布工程师）
 - **数据来源**：`D:\AI\projects\kingdee-mcp\temp_test_matrix.json`（1076 对象全覆盖，含 domain/module/name/formid/status/test/note）
 - **测试执行**：范探源产出 FormId 映射 → 严过关真机分层探测（本报告不重新研究、不重新跑测，严格以素材为准）
-- **测试环境**：金蝶 K3Cloud `http://192.168.1.77/k3cloud/`，账套 `6979ac7e5959f4`（芯之蝶软件（深圳）有限公司），**全程只读，未改动任何数据**
+- **测试环境**：金蝶 K3Cloud `http://your-server/k3cloud/`，账套 `<ACCT_ID>`（<测试账套>），**全程只读，未改动任何数据**
 
 ---
 

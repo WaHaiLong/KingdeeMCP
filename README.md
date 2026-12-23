@@ -133,7 +133,7 @@ uvx kingdee-mcp
 | `KINGDEE_DOMAIN` | 域名；仅 `domain` 模式且用户名未带 `\` / `@` / `/` 时自动拼成 `域名\用户名` | `CONTOSO` |
 | `MCP_SQLSERVER_HOST` | SQL Server 主机（可选，用于数据库探查） | `localhost` |
 | `MCP_SQLSERVER_PORT` | SQL Server 端口（默认 1433） | `1433` |
-| `MCP_SQLSERVER_DATABASE` | 数据库名 | `AIS20260309171043` |
+| `MCP_SQLSERVER_DATABASE` | 数据库名 | `your-database-name` |
 | `MCP_SQLSERVER_USER` | SQL Server 用户（建议只读账号） | `sa` |
 | `MCP_SQLSERVER_PASSWORD` | SQL Server 密码 | `xxxx` |
 

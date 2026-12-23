@@ -7,7 +7,7 @@
   - 代码级用例：`tests/test_crud_all_objects.py`（寇豆码产出）
   - 真机抽样：`D:\AI\projects\kingdee-mcp\temp_crud_sampling.json`（严过关产出，40 对象）
 - **测试性质**：代码级 mock（不碰账套）+ 真机抽样 CRUD（QA_CRUD_ 前缀临时数据，测后清理）
-- **测试环境**：金蝶 K3Cloud `http://192.168.1.77/k3cloud/`，账套 `6979ac7e5959f4`（芯之蝶软件（深圳）有限公司）
+- **测试环境**：金蝶 K3Cloud `http://your-server/k3cloud/`，账套 `<ACCT_ID>`（<测试账套>）
 
 ---
 

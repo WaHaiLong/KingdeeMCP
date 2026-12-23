@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>98 个工具列表 - Kingdee MCP Server</title>
-  <meta name="description" content="Kingdee MCP Server 全部 98 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 13 大业务域，含每个工具的名称与功能说明。">
+  <title>102 个工具列表 - Kingdee MCP Server</title>
+  <meta name="description" content="Kingdee MCP Server 全部 102 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 16 大业务域，含每个工具的名称与功能说明。">
   <meta name="keywords" content="金蝶MCP,金蝶云星空,MCP Server,金蝶AI,金蝶ERP自动化,Kingdee MCP,AI操作金蝶,金蝶API,Claude金蝶,金蝶智能助手">
   <meta name="robots" content="index, follow">
   <link rel="alternate" hreflang="zh-CN" href="https://wahailong.github.io/KingdeeMCP/tools.html">
@@ -14,14 +14,14 @@
   <!-- Open Graph / 社交分享 -->
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://wahailong.github.io/KingdeeMCP/tools.html">
-  <meta property="og:title" content="98 个工具列表 - Kingdee MCP Server">
-  <meta property="og:description" content="Kingdee MCP Server 全部 98 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 13 大业务域，含每个工具的名称与功能说明。">
+  <meta property="og:title" content="102 个工具列表 - Kingdee MCP Server">
+  <meta property="og:description" content="Kingdee MCP Server 全部 102 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 16 大业务域，含每个工具的名称与功能说明。">
   <meta property="og:site_name" content="Kingdee MCP">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="98 个工具列表 - Kingdee MCP Server">
-  <meta name="twitter:description" content="Kingdee MCP Server 全部 98 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 13 大业务域，含每个工具的名称与功能说明。">
+  <meta name="twitter:title" content="102 个工具列表 - Kingdee MCP Server">
+  <meta name="twitter:description" content="Kingdee MCP Server 全部 102 个工具清单，覆盖采购、销售、库存、生产制造、成本核算、财务等 16 大业务域，含每个工具的名称与功能说明。">
   <meta property="og:image" content="https://wahailong.github.io/KingdeeMCP/assets/og-image.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -38,7 +38,7 @@
       "@type": "SoftwareApplication",
       "@id": "https://wahailong.github.io/KingdeeMCP/#software",
       "name": "Kingdee MCP Server",
-      "description": "让 AI 直接操作金蝶云星空 ERP 的开源 MCP Server，基于 Python + FastMCP，提供 98 个工具覆盖 13 大业务域",
+      "description": "让 AI 直接操作金蝶云星空 ERP 的开源 MCP Server，基于 Python + FastMCP，提供 102 个工具覆盖 16 大业务域",
       "url": "https://wahailong.github.io/KingdeeMCP/",
       "applicationCategory": "BusinessApplication",
       "applicationSubCategory": "ERP 自动化 / MCP Server",
@@ -74,7 +74,7 @@
       "@type": "WebPage",
       "@id": "https://wahailong.github.io/KingdeeMCP/tools.html#webpage",
       "url": "https://wahailong.github.io/KingdeeMCP/tools.html",
-      "name": "完整工具列表（98 个工具）",
+      "name": "完整工具列表（102 个工具）",
       "isPartOf": {
         "@id": "https://wahailong.github.io/KingdeeMCP/#website"
       },
@@ -96,7 +96,7 @@
         {
           "@type": "ListItem",
           "position": 2,
-          "name": "完整工具列表（98 个工具）",
+          "name": "完整工具列表（102 个工具）",
           "item": "https://wahailong.github.io/KingdeeMCP/tools.html"
         }
       ]
@@ -146,7 +146,7 @@
       <div class="container">
         <div class="section-header">
           <h1 class="section-title">支持的工具列表</h1>
-          <p>共 98 个工具，覆盖 13 大业务域</p>
+          <p>共 102 个工具，覆盖 16 大业务域</p>
         </div>
         <div class="tools-grid">
           <div class="tool-card">
@@ -311,10 +311,26 @@
           </div>
           <div class="tool-card">
             <div class="tool-category">财务 / 报表</div>
-            <div class="tool-name">2 个工具</div>
+            <div class="tool-name">3 个工具</div>
             <ul class="tool-list">
             <li><code>kingdee_create_voucher</code><span>创建总账凭证（确定性）</span></li>
             <li><code>kingdee_query_report</code><span>财务报表/账表查询(GetSysReportData)</span></li>
+            <li><code>kingdee_query_receipts</code><span>查询收款单</span></li>
+            </ul>
+          </div>
+          <div class="tool-card">
+            <div class="tool-category">单据附件</div>
+            <div class="tool-name">2 个工具</div>
+            <ul class="tool-list">
+            <li><code>kingdee_upload_attachment</code><span>上传单据附件</span></li>
+            <li><code>kingdee_download_attachment</code><span>下载单据附件</span></li>
+            </ul>
+          </div>
+          <div class="tool-card">
+            <div class="tool-category">委外加工</div>
+            <div class="tool-name">1 个工具</div>
+            <ul class="tool-list">
+            <li><code>kingdee_query_outsource_orders</code><span>查询委外加工订单</span></li>
             </ul>
           </div>
           <div class="tool-card">

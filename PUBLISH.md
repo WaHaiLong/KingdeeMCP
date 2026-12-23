@@ -10,10 +10,10 @@
 | 项 | 值 |
 |----|----|
 | PyPI 包名 | `kingdee-mcp` |
-| 已发布版本 | 0.1.0（PyPI），本地源码为 **0.2.0**（已 `python -m build`，`dist/` 已生成但**未上传**） |
+| 已发布版本 | **0.2.5**（PyPI，2026-12-23；由 `v*` tag 触发 GitHub Actions 自动发布） |
 | GitHub | https://github.com/WaHaiLong/KingdeeMCP |
 | 官网 | https://wahailong.github.io/KingdeeMCP/ |
-| 工具数 | 86 个，覆盖 13 大业务域 |
+| 工具数 | 102 个，覆盖 17 大业务域 |
 | 启动入口 | `uvx kingdee-mcp` 或 `python -m kingdee_mcp.server` |
 | 认证方式 | 金蝶 WebAPI **账号密码(ValidateUser)**，无需 AppID / AppSecret |
 | 配置文件 | `pyproject.toml`（hatchling，脚本 `kingdee-mcp = kingdee_mcp.server:main`） |
@@ -22,7 +22,7 @@
 
 ## 1. 发布前自检（Checklist）
 
-- [ ] **版本号**：若要以 0.2.0 上架，先 `python -m build` 后 `twine upload dist/*`（本机 `~/.pypirc` 已配 token）。
+- [ ] **版本号**：打 `v*` tag 推送即可触发 `publish.yml` 自动发布（PyPI 可信发布 OIDC）；本机 `~/.pypirc` 也配有 token 可手动 `twine upload`。
 - [ ] **README 完整**：安装 / 配置 / 环境变量 / 工具表 / 示例 / FAQ 已齐（当前 README 已较完整）。
 - [ ] **LICENSE**：MIT（已有 `LICENSE`）。
 - [ ] **CHANGELOG**：已有 `CHANGELOG.md`，记录 0.2.0 的破坏性变更（移除 AppID/AppSecret，改密码登录）。

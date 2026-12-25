@@ -21,7 +21,7 @@ Preconditions:
 - `verify_site.py doctor` prints `ok`.
 - Homepage drive is not required first, but the browser entry points start there.
 
-- **Direct open.** Fetch `http://127.0.0.1:41731/tools.html`. The response status is 200 and the body contains `支持的工具列表` and `共 104 个工具，覆盖 18 大业务域`.
+- **Direct open.** Fetch `http://127.0.0.1:41731/tools.html`. The response status is 200 and the body contains `支持的工具列表` and `共 125 个工具，覆盖 18 大业务域`.
 - **Homepage entry.** In the browser, choose the link named `工具列表`. The address ends with `tools.html` and the heading `支持的工具列表` is visible.
 - **Nav entry.** Choose the link named `工具`. The same heading is visible.
 - **Transfer names.** The body contains `kingdee_query_transfer_apply` and `kingdee_query_stock_transfer_apply` with different Chinese descriptions.

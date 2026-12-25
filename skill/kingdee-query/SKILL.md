@@ -33,7 +33,7 @@ description: 基于已连接的 kingdee-mcp（第三方开源金蝶云星空 MCP
 - "审核这几张采购入库单：12345, 12346, 12347"
 - "采购订单在数据库里对应哪张表"（需配置 MCP_SQLSERVER_*）
 
-## 三、可用工具（kingdee-mcp，共 102 个工具，覆盖 17 个业务域）
+## 三、可用工具（kingdee-mcp，共 104 个工具，覆盖 18 个业务域）
 
 | 业务域 | 数量 | 代表性工具 | 说明 |
 |--------|------|-----------|------|
@@ -54,8 +54,9 @@ description: 基于已连接的 kingdee-mcp（第三方开源金蝶云星空 MCP
 | 财务报表 | 2 | `kingdee_query_report` · `kingdee_create_voucher` | 账表查询 + 业务语义创建总账凭证 |
 | 财务收款 | 1 | `kingdee_query_receipts` | 收款单：实收金额/结算方式/核销金额 |
 | 单据附件 | 2 | `kingdee_upload_attachment` · `kingdee_download_attachment` | 表头/分录附件上传下载（分块传输） |
+| 管理中心 | 2 | `kingdee_list_data_centers` · `kingdee_create_data_center` | 列出或创建 SQL Server 账套，需 `KINGDEE_MC_PASSWORD` |
 
-> 完整 102 个工具见 `src/kingdee_mcp/server.py`。元数据探查含 4 个 SQL Server 工具（`kingdee_discover_tables` / `kingdee_discover_columns` / `kingdee_describe_table` / `kingdee_discover_metadata_candidates`），需配置 `MCP_SQLSERVER_*`。
+> 完整 104 个工具见 `src/kingdee_mcp/server.py`。元数据探查含 4 个 SQL Server 工具（`kingdee_discover_tables` / `kingdee_discover_columns` / `kingdee_describe_table` / `kingdee_discover_metadata_candidates`），需配置 `MCP_SQLSERVER_*`。创建账套还需要 `KINGDEE_MC_PASSWORD` 和数据库管理员密码，不要把密码写进回复。
 
 ## 四、使用约定
 

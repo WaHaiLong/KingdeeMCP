@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.WaHaiLong/kingdee-mcp",
   "title": "Kingdee K3Cloud (Cloud Galaxy) ERP",
-  "description": "Third-party open-source MCP server for Kingdee K3Cloud ERP - 102 tools, 17 domains. Unofficial.",
+  "description": "Third-party open-source MCP server for Kingdee K3Cloud ERP - 104 tools, 18 domains. Unofficial.",
   "version": "0.2.5",
   "repository": {
     "url": "https://github.com/WaHaiLong/KingdeeMCP",

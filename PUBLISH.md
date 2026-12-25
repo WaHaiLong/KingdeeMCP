@@ -13,7 +13,7 @@
 | 已发布版本 | **0.2.5**（PyPI，2026-12-23；由 `v*` tag 触发 GitHub Actions 自动发布） |
 | GitHub | https://github.com/WaHaiLong/KingdeeMCP |
 | 官网 | https://wahailong.github.io/KingdeeMCP/ |
-| 工具数 | 102 个，覆盖 17 大业务域 |
+| 工具数 | 104 个，覆盖 18 大业务域 |
 | 启动入口 | `uvx kingdee-mcp` 或 `python -m kingdee_mcp.server` |
 | 认证方式 | 金蝶 WebAPI **账号密码(ValidateUser)**，无需 AppID / AppSecret |
 | 配置文件 | `pyproject.toml`（hatchling，脚本 `kingdee-mcp = kingdee_mcp.server:main`） |

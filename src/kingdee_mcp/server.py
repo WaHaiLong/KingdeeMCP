@@ -16,6 +16,7 @@ import os
 import re
 import time
 from datetime import datetime
+from urllib.parse import urlparse
 from typing import Any, List, Literal, Optional, Callable
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -9859,6 +9860,1087 @@ def _run_check() -> int:
     except Exception as e:
         print(f"[FAIL] 未知错误: {type(e).__name__}: {e}")
         return 4
+
+
+# ─────────────────────────────────────────────
+# 管理中心：列出 / 创建数据中心（账套）
+# 业务 WebAPI 不能创建账套。创建走管理中心 HTML5 向导 BOS_DataCenterSqlServer。
+# ─────────────────────────────────────────────
+
+_MC_HEADERS = {
+    "User-Agent": "Mozilla/5.0",
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+    "Referer": "http://localhost:8000/html5/",
+}
+_MC_CALL = "Kingdee.BOS.ServiceFacade.ServicesStub.DynamicForm.DynamicFormService.Call.common.kdsvc"
+_MC_LOGIN = "Kingdee.BOS.ServiceFacade.ServicesStub.User.UserService.ValidateLoginInfo.common.kdsvc"
+_MC_LIST = "Kingdee.BOS.ServiceFacade.ServicesStub.Account.AccountService.GetDataCenterList.common.kdsvc"
+_MC_FORM = "BOS_DataCenterSqlServer"
+
+
+def _mc_base_url() -> str:
+    """管理中心地址。优先 KINGDEE_MC_URL，否则用业务地址的主机加 8000 端口。"""
+    explicit = (os.getenv("KINGDEE_MC_URL") or "").strip()
+    if explicit:
+        return explicit if explicit.endswith("/") else explicit + "/"
+    server = (_env_cfg("SERVER_URL") or SERVER_URL or "").strip()
+    parsed = urlparse(server)
+    host = parsed.hostname or "localhost"
+    scheme = parsed.scheme or "http"
+    return f"{scheme}://{host}:8000/"
+
+
+def _mc_actions(payload: Any) -> list:
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    return []
+
+
+def _mc_messages(payload: Any) -> list[str]:
+    messages = []
+    for item in _mc_actions(payload):
+        name = item.get("actionname")
+        params = item.get("params") or []
+        first = params[0] if params and isinstance(params[0], dict) else {}
+        if name in ("ShowErrMsg", "ShowMessage", "showConfirm", "ShowWarnningMsg"):
+            text = first.get("errorInfo") or first.get("msg") or first.get("errorTitle") or ""
+            if text:
+                messages.append(str(text))
+    return messages
+
+
+def _mc_errors(payload: Any) -> list[str]:
+    errors = []
+    for item in _mc_actions(payload):
+        if item.get("actionname") != "ShowErrMsg":
+            continue
+        params = item.get("params") or []
+        first = params[0] if params and isinstance(params[0], dict) else {}
+        text = first.get("errorInfo") or first.get("errorTitle") or "管理中心返回错误"
+        errors.append(str(text).strip())
+    if isinstance(payload, dict) and payload.get("kd_error"):
+        errors.append(str(payload.get("message") or "管理中心返回非 JSON"))
+    if isinstance(payload, str) and payload.startswith("response_error:"):
+        errors.append(payload[:300])
+    return errors
+
+
+def _mc_warnings(payload: Any) -> list[dict]:
+    warnings = []
+    for item in _mc_actions(payload):
+        if item.get("actionname") not in ("ShowWarnningMsg", "showConfirm"):
+            continue
+        params = item.get("params") or []
+        if params and isinstance(params[0], dict) and params[0].get("id"):
+            warnings.append(params[0])
+    return warnings
+
+
+def _mc_change(key: str, value: Any) -> dict:
+    return {"Key": key, "Row": -1, "Value": value}
+
+
+async def _mc_post(client: httpx.AsyncClient, path: str, parameters: list) -> Any:
+    resp = await client.post(_mc_base_url() + path, json={"parameters": parameters})
+    resp.raise_for_status()
+    text = (resp.text or "").strip()
+    if text.startswith("response_error:"):
+        return text
+    # 💡 REMEMBER: 管理中心部分只读接口返回裸字符串或 True/False，不是 JSON
+    if text in ("True", "true"):
+        return True
+    if text in ("False", "false"):
+        return False
+    if text[:1] in "{[\"":
+        return _safe_json(resp)
+    if text:
+        return text
+    return _safe_json(resp)
+
+
+async def _mc_form_call(client: httpx.AsyncClient, service: str, page_id: str, method: str, args: list) -> Any:
+    return await _mc_post(client, _MC_CALL, [service, page_id, method, args])
+
+
+async def _mc_login(client: httpx.AsyncClient) -> None:
+    """登录管理中心。失败不重试，避免锁住 Administrator。"""
+    username = (os.getenv("KINGDEE_MC_USERNAME") or "Administrator").strip()
+    password = os.getenv("KINGDEE_MC_PASSWORD") or ""
+    if not password:
+        raise RuntimeError("未配置 KINGDEE_MC_PASSWORD，无法登录管理中心。")
+    # 💡 REMEMBER: 管理中心无浏览器头会 302 到 /403.html；LoginMgtCenter 会报密码错误，ValidateLoginInfo + AcctID 999 才能登录
+    await client.get(_mc_base_url() + "html5/")
+    lcid_raw = _env_cfg("LCID")
+    lcid = int(lcid_raw) if lcid_raw else LCID
+    payload = {
+        "Username": username,
+        "Password": password,
+        "AcctID": "999",
+        "Lcid": lcid,
+        "AuthenticateType": 1,
+        "ValidationCode": "",
+        "EncyptType": 1,
+        "PasswordIsEncrypted": False,
+    }
+    data = await _mc_post(client, _MC_LOGIN, ["", payload])
+    if not isinstance(data, dict) or data.get("LoginResultType") != 1:
+        msg = data.get("Message") if isinstance(data, dict) else str(data)[:200]
+        raise RuntimeError(
+            f"管理中心登录失败: {msg}。不要重试错误密码，连续失败会锁定 Administrator。"
+        )
+
+
+async def _mc_list_data_centers(client: httpx.AsyncClient) -> list[dict]:
+    data = await _mc_post(client, _MC_LIST, [])
+    if isinstance(data, str):
+        raise RuntimeError(data[:300])
+    if not isinstance(data, list):
+        raise RuntimeError("管理中心未返回数据中心列表")
+    rows = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        rows.append({
+            "id": item.get("Id") or item.get("id"),
+            "number": item.get("Number") or item.get("number"),
+            "name": item.get("Name") or item.get("name"),
+            "acct_type": item.get("AcctType"),
+            "db_type": item.get("DBType"),
+        })
+    return rows
+
+
+def _mc_client(timeout: float) -> httpx.AsyncClient:
+    # 💡 REMEMBER: httpx 0.28+ 默认 HTTP/2，金蝶不支持，必须显式传 http1=True，否则全 502
+    return httpx.AsyncClient(
+        timeout=timeout,
+        proxy=None,
+        headers=_MC_HEADERS,
+        transport=httpx.AsyncHTTPTransport(http1=True),
+    )
+
+
+class ListDataCentersInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+
+class CreateDataCenterInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    number: str = Field(..., description="数据中心编码，如 002")
+    name: str = Field(..., description="数据中心名称")
+    database_server: str = Field(default="localhost", description="SQL Server 地址")
+    dba_user: str = Field(default="", description="数据库管理员用户。留空则读 KINGDEE_MC_DBA_USER，再留空则用 sa")
+    dba_password: str = Field(default="", description="数据库管理员密码。留空则读 KINGDEE_MC_DBA_PASSWORD")
+    db_user: str = Field(default="", description="账套连接 SQL Server 的登录名。留空则读 MCP_SQLSERVER_USER")
+    db_password: str = Field(default="", description="账套连接密码。留空则读 MCP_SQLSERVER_PASSWORD")
+    database_name: str = Field(default="", description="业务库名。留空则用向导生成的名称")
+    database_path: str = Field(default=r"C:\KingdeeData", description="数据库文件目录")
+    database_log_path: str = Field(default="", description="日志文件目录。留空则与 database_path 相同")
+    acct_type: str = Field(default="10", description="数据中心类型，标准业务中心为 10")
+    sys_timezone: str = Field(default="1078_SYS", description="时区编码，默认 1078_SYS（UTC+08:00）")
+    language: str = Field(default="2052", description="语言，默认 2052")
+    create_log: bool = Field(default=True, description="是否同时创建日志库")
+    run_task: bool = Field(default=True, description="是否启用执行计划")
+    confirm_high_privilege_user: bool = Field(
+        default=False,
+        description="连接用户是 sa 时，管理中心会警告。设为 true 才继续创建",
+    )
+
+
+@mcp.tool(
+    name="kingdee_list_data_centers",
+    annotations={"title": "列出数据中心", "readOnlyHint": True, "destructiveHint": False,
+                 "idempotentHint": True, "openWorldHint": True}
+)
+async def kingdee_list_data_centers(params: ListDataCentersInput) -> str:
+    """列出管理中心里已注册的数据中心（账套）。
+
+    不需要业务账套登录。请求管理中心 `GetDataCenterList`。
+    返回编码、名称、账套 ID，不含数据库密码。
+
+    管理中心地址读 `KINGDEE_MC_URL`，未配置时由 `KINGDEE_SERVER_URL` 的主机加端口 8000 推出。
+    """
+    try:
+        async with _mc_client(30) as client:
+            await client.get(_mc_base_url() + "html5/")
+            rows = await _mc_list_data_centers(client)
+        return _fmt({"count": len(rows), "mc_url": _mc_base_url(), "data_centers": rows})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(
+    name="kingdee_create_data_center",
+    annotations={"title": "创建数据中心", "readOnlyHint": False, "destructiveHint": False,
+                 "idempotentHint": False, "openWorldHint": True}
+)
+async def kingdee_create_data_center(params: CreateDataCenterInput) -> str:
+    """在管理中心创建 SQL Server 数据中心（账套）。
+
+    走管理中心向导 `BOS_DataCenterSqlServer`：登录、填写数据库连接、下一步、完成。
+    创建标准账套通常要十几分钟。成功后可用 `kingdee_list_data_centers` 看到新编码。
+
+    需要 `KINGDEE_MC_PASSWORD`。数据库管理员密码读参数或 `KINGDEE_MC_DBA_PASSWORD`。
+    账套连接用户读参数或 `MCP_SQLSERVER_USER` / `MCP_SQLSERVER_PASSWORD`。
+    时区默认 `1078_SYS`。向导进入第二步时会改成服务器操作系统时区，工具会再写回指定时区。
+    """
+    dba_user = params.dba_user or os.getenv("KINGDEE_MC_DBA_USER") or "sa"
+    dba_password = params.dba_password or os.getenv("KINGDEE_MC_DBA_PASSWORD") or ""
+    db_user = params.db_user or os.getenv("MCP_SQLSERVER_USER") or ""
+    db_password = params.db_password or os.getenv("MCP_SQLSERVER_PASSWORD") or ""
+    log_path = params.database_log_path or params.database_path
+    if not dba_password:
+        return _fmt({"success": False, "error": "缺少数据库管理员密码。传入 dba_password 或设置 KINGDEE_MC_DBA_PASSWORD。"})
+    if not db_user or not db_password:
+        return _fmt({"success": False, "error": "缺少账套连接的 SQL 用户和密码。传入 db_user/db_password 或设置 MCP_SQLSERVER_USER/MCP_SQLSERVER_PASSWORD。"})
+    if dba_user.lower() == "sa" and db_user.lower() == "sa" and not params.confirm_high_privilege_user:
+        return _fmt({
+            "success": False,
+            "error": "账套连接用户是 sa。管理中心会要求确认。改用低权限用户，或设置 confirm_high_privilege_user=true。",
+        })
+
+    try:
+        async with _mc_client(1800) as client:
+            await _mc_login(client)
+            existing = await _mc_list_data_centers(client)
+            if any(str(row.get("number")) == params.number for row in existing):
+                return _fmt({"success": False, "error": f"数据中心编码 {params.number} 已存在", "data_centers": existing})
+
+            cfg = await _mc_post(client, _MC_CALL, [
+                "FormMetaDataService", _MC_FORM, "GetDynamicFormConfig", [{"formID": _MC_FORM}],
+            ])
+            if not isinstance(cfg, dict) or not cfg.get("pageId"):
+                raise RuntimeError("无法打开创建数据中心向导")
+            page_id = cfg["pageId"]
+            service = cfg.get("serviceName") or "service500"
+            loaded = await _mc_form_call(client, service, page_id, "LoadData", [])
+            load_errors = _mc_errors(loaded)
+            if load_errors:
+                raise RuntimeError("；".join(load_errors))
+
+            step1 = [{},
+                _mc_change("FDatabaseserver", params.database_server),
+                _mc_change("FAuthenticate", "SqlServer"),
+                _mc_change("FDBAUser", dba_user),
+                _mc_change("FDBAPwd", dba_password),
+                _mc_change("FUser", db_user),
+                _mc_change("FPwd", db_password),
+            ]
+            # 💡 REMEMBER: ButtonClick 的参数是 key、menuKey、postData；少传 postData 时向导读不到已填字段
+            nxt = await _mc_form_call(client, service, page_id, "ButtonClick", ["FNext", "", step1])
+            warnings = _mc_warnings(nxt)
+            if warnings and not params.confirm_high_privilege_user:
+                return _fmt({
+                    "success": False,
+                    "error": warnings[0].get("msg") or "管理中心要求确认后才能继续",
+                    "need_confirm": True,
+                })
+            for warning in warnings:
+                confirmed = await _mc_form_call(
+                    client, service, page_id, "AfterConfirm", [warning.get("id"), 6],
+                )
+                confirm_errors = _mc_errors(confirmed)
+                if confirm_errors:
+                    raise RuntimeError("；".join(confirm_errors))
+                nxt = confirmed
+            next_errors = _mc_errors(nxt)
+            if next_errors:
+                raise RuntimeError("；".join(next_errors))
+
+            step2_fields = [
+                ("FNumber", params.number),
+                ("FName", params.name),
+                ("FAcctType", params.acct_type),
+                ("FDatabasePath", params.database_path),
+                ("FDatabaseLogPath", log_path),
+                ("FLanguage", params.language),
+                ("FSysTimeZone", params.sys_timezone),
+                ("FChkCreateLog", params.create_log),
+                ("FRunTask", params.run_task),
+            ]
+            if params.database_name:
+                step2_fields.append(("FDatabaseName", params.database_name))
+            for key, value in step2_fields:
+                updated = await _mc_form_call(
+                    client, service, page_id, "UpdateValue", [key, value, -1, [{}]],
+                )
+                update_errors = _mc_errors(updated)
+                if update_errors:
+                    raise RuntimeError(f"写入 {key} 失败：" + "；".join(update_errors))
+
+            # 💡 REMEMBER: 完成时再把 FSysTimeZone 编码放进 postData，查找字段会被清空，向导报「系统时区未填」
+            finish_data = [{}, *[
+                _mc_change(key, value) for key, value in step2_fields if key != "FSysTimeZone"
+            ]]
+            finished = await _mc_form_call(
+                client, service, page_id, "ButtonClick", ["FFinish", "", finish_data],
+            )
+            finish_errors = _mc_errors(finished)
+            if finish_errors:
+                raise RuntimeError("；".join(finish_errors))
+            pending = _mc_warnings(finished)
+            seen_confirms = set()
+            while pending:
+                warning = pending.pop(0)
+                confirm_id = warning.get("id")
+                if not confirm_id or confirm_id in seen_confirms:
+                    continue
+                seen_confirms.add(confirm_id)
+                msg = str(warning.get("msg") or "")
+                if "sa" in msg.lower() and not params.confirm_high_privilege_user:
+                    return _fmt({"success": False, "error": msg, "need_confirm": True})
+                finished = await _mc_form_call(
+                    client, service, page_id, "AfterConfirm", [confirm_id, 6],
+                )
+                finish_errors = _mc_errors(finished)
+                if finish_errors:
+                    raise RuntimeError("；".join(finish_errors))
+                pending.extend(_mc_warnings(finished))
+                if len(seen_confirms) > 5:
+                    raise RuntimeError("管理中心确认次数过多，已停止创建")
+
+            # 💡 REMEMBER: FFinish 确认后列表不会立刻出现新账套，业务库初始化完成前 GetDataCenterList 仍只有旧账套
+            match = None
+            created = []
+            for _ in range(90):
+                created = await _mc_list_data_centers(client)
+                match = next((row for row in created if str(row.get("number")) == params.number), None)
+                if match:
+                    break
+                await asyncio.sleep(10)
+            if not match:
+                return _fmt({
+                    "success": False,
+                    "error": "向导已提交，但列表里还没有这个数据中心",
+                    "messages": _mc_messages(finished),
+                    "data_centers": created,
+                })
+            return _fmt({
+                "success": True,
+                "number": match.get("number"),
+                "name": match.get("name"),
+                "id": match.get("id"),
+                "messages": _mc_messages(finished),
+            })
+    except Exception as e:
+        return _err(e)
+
+
+_MC_SECRET_MARKERS = (
+    "password", "pwd", "connectstring", "machinekey", "publickey", "secret", "token",
+)
+_MC_READS = {
+    "by_number": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterCloudService.GetDataCenterByNumber.common.kdsvc",
+    "version": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterService.GetDataCenterVersionInfo.common.kdsvc",
+    "database": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterService.GetDataBaseName.common.kdsvc",
+    "db_status": "Kingdee.BOS.ServiceFacade.ServicesStub.Account.AccountService.GetDataCenterDBStatus.common.kdsvc",
+    "run_task": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterService.IsDBAllowRunTask.common.kdsvc",
+    "product": "Kingdee.BOS.ServiceFacade.ServicesStub.DataCenterService.GetProductVersion.common.kdsvc",
+    "packages": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.PackageMgtService.GetInstalledPackages.common.kdsvc",
+    "env": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.PackageMgtService.GetEnvVersion.common.kdsvc",
+    "license": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.LicenseService.GetLicenseType.common.kdsvc",
+    "has_license": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterService.CheckIsExistsLicense.common.kdsvc",
+    "health": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.HealthCenter.ITManagementAssessmentService.GetCurrentAssessmentResult.common.kdsvc",
+    "public_cloud": "Kingdee.BOS.ServiceFacade.ServicesStub.Account.AccountService.IsDeployAsPublicCloud.common.kdsvc",
+    "management": "Kingdee.BOS.ServiceFacade.ServicesStub.Account.AccountService.GetManagementDataCenterList.common.kdsvc",
+    "log_db": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.ManagementCenterService.GetLogDbInfoByDataCenterId.common.kdsvc",
+    "business_info": "Kingdee.BOS.MC.ServiceFacade.ServicesStub.DataCenterManagerService.GetBusinessDataCenterInfoList.common.kdsvc",
+}
+
+
+def _mc_redact(value: Any) -> Any:
+    """去掉管理中心响应里的密码、连接串和机器密钥。"""
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            if any(marker in str(key).lower() for marker in _MC_SECRET_MARKERS):
+                continue
+            cleaned[key] = _mc_redact(item)
+        return cleaned
+    if isinstance(value, list):
+        return [_mc_redact(item) for item in value]
+    return value
+
+
+def _mc_public_dc(item: dict) -> dict:
+    return {
+        "id": item.get("Id") or item.get("id"),
+        "number": item.get("Number") or item.get("number"),
+        "name": item.get("Name") or item.get("name"),
+        "acct_type": item.get("AcctType"),
+        "db_type": item.get("DBType"),
+        "run_task": item.get("RunTask"),
+    }
+
+
+async def _mc_read(path_key: str, parameters: list, login: bool = False) -> Any:
+    async with _mc_client(60) as client:
+        await client.get(_mc_base_url() + "html5/")
+        if login:
+            await _mc_login(client)
+        data = await _mc_post(client, _MC_READS[path_key], parameters)
+    if isinstance(data, str) and data.startswith("response_error:"):
+        raise RuntimeError(data[:300])
+    if isinstance(data, dict) and data.get("kd_error"):
+        raise RuntimeError(str(data.get("message") or "管理中心返回错误")[:300])
+    return data
+
+
+async def _mc_resolve_dc(number: str = "", data_center_id: str = "") -> dict:
+    async with _mc_client(30) as client:
+        await client.get(_mc_base_url() + "html5/")
+        rows = await _mc_list_data_centers(client)
+    for row in rows:
+        if data_center_id and str(row.get("id")) == data_center_id:
+            return row
+        if number and str(row.get("number")) == number:
+            return row
+    label = number or data_center_id or "(empty)"
+    raise RuntimeError(f"找不到数据中心 {label}")
+
+
+def _mc_grid(payload: Any, key: str) -> list:
+    wanted = key.upper()
+    for item in _mc_actions(payload):
+        if item.get("actionname") != "UpdateControlStates":
+            continue
+        for state in item.get("params") or []:
+            if not isinstance(state, dict):
+                continue
+            if str(state.get("key") or "").upper() != wanted:
+                continue
+            data = state.get("data") or {}
+            rows = data.get("rows") if isinstance(data, dict) else None
+            return rows if isinstance(rows, list) else []
+    return []
+
+
+def _mc_row_index(rows: list, number: str, data_center_id: str) -> int:
+    for index, row in enumerate(rows):
+        values = row if isinstance(row, list) else list(row.values()) if isinstance(row, dict) else [row]
+        texts = {str(value) for value in values}
+        if number in texts or data_center_id in texts:
+            return index
+    raise RuntimeError(f"表单里没有数据中心 {number or data_center_id}")
+
+
+async def _mc_open_form(client: httpx.AsyncClient, form_id: str, extra: dict | None = None) -> tuple[str, str, Any]:
+    open_param = {"formID": form_id}
+    if extra:
+        open_param.update(extra)
+    # 💡 REMEMBER: 备份/删除/升级/注册的打开参数必须放在 GetDynamicFormConfig 对象顶层，放进 customParams 时插件读不到
+    cfg = await _mc_post(client, _MC_CALL, [
+        "FormMetaDataService", form_id, "GetDynamicFormConfig", [open_param],
+    ])
+    if not isinstance(cfg, dict) or not cfg.get("pageId"):
+        raise RuntimeError(f"无法打开管理中心表单 {form_id}")
+    page_id = cfg["pageId"]
+    service = cfg.get("serviceName") or "service500"
+    loaded = await _mc_form_call(client, service, page_id, "LoadData", [])
+    errors = _mc_errors(loaded)
+    if errors:
+        raise RuntimeError("；".join(errors))
+    return service, page_id, loaded
+
+
+async def _mc_ack_notices(client: httpx.AsyncClient, loaded: Any) -> None:
+    """恢复和注册会弹出第三方配置清除须知。勾选已阅读并保存后才能继续。"""
+    for item in _mc_actions(loaded):
+        if item.get("actionname") != "showDynamicForm":
+            continue
+        params = item.get("params") or []
+        child = params[0] if params and isinstance(params[0], dict) else {}
+        if child.get("formid") != "BOS_THIRDINFOCLEAR" or not child.get("pageId"):
+            continue
+        service = child.get("serviceName") or "service500"
+        page_id = child["pageId"]
+        await _mc_form_call(client, service, page_id, "LoadData", [])
+        await _mc_form_call(client, service, page_id, "UpdateValue", ["FIsRead", True, -1, [{}]])
+        saved = await _mc_form_call(client, service, page_id, "ButtonClick", ["FSAVE", "", [{}, _mc_change("FIsRead", True)]])
+        errors = _mc_errors(saved)
+        if errors:
+            raise RuntimeError("；".join(errors))
+
+
+async def _mc_confirm_payload(client, service, page_id, payload, allow: bool) -> Any:
+    pending = _mc_warnings(payload)
+    seen = set()
+    current = payload
+    while pending:
+        warning = pending.pop(0)
+        confirm_id = warning.get("id")
+        if not confirm_id or confirm_id in seen:
+            continue
+        if not allow:
+            raise RuntimeError(str(warning.get("msg") or "管理中心要求确认后才能继续"))
+        seen.add(confirm_id)
+        current = await _mc_form_call(client, service, page_id, "AfterConfirm", [confirm_id, 6])
+        errors = _mc_errors(current)
+        if errors:
+            raise RuntimeError("；".join(errors))
+        pending.extend(_mc_warnings(current))
+        if len(seen) > 6:
+            raise RuntimeError("管理中心确认次数过多，已停止")
+    return current
+
+
+def _mc_dba(user: str, password: str) -> tuple[str, str]:
+    dba_user = user or os.getenv("KINGDEE_MC_DBA_USER") or "sa"
+    dba_password = password or os.getenv("KINGDEE_MC_DBA_PASSWORD") or ""
+    return dba_user, dba_password
+
+
+class DataCenterRefInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    number: str = Field(default="", description="数据中心编码，如 001。与 data_center_id 填一个即可")
+    data_center_id: str = Field(default="", description="数据中心 ID。与 number 填一个即可")
+
+
+class DataCenterNumberInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    number: str = Field(..., description="数据中心编码，如 001")
+
+
+class EmptyMcInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+
+class BackupDataCenterInput(DataCenterRefInput):
+    backup_path: str = Field(default=r"C:\KingdeeBackup", description="备份目录，不能是磁盘根目录")
+    backup_file_name: str = Field(default="", description="备份文件名。留空则用表单生成的名称")
+    dba_user: str = Field(default="", description="数据库管理员。留空则读 KINGDEE_MC_DBA_USER，再留空则用 sa")
+    dba_password: str = Field(default="", description="数据库管理员密码。留空则读 KINGDEE_MC_DBA_PASSWORD")
+
+
+class RestoreDataCenterInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    backup_file: str = Field(..., description="备份文件完整路径")
+    number: str = Field(..., description="恢复后的数据中心编码")
+    name: str = Field(..., description="恢复后的数据中心名称")
+    database_server: str = Field(default="localhost", description="SQL Server 地址")
+    database_name: str = Field(default="", description="恢复后的业务库名。留空则用表单默认值")
+    dba_user: str = Field(default="", description="数据库管理员")
+    dba_password: str = Field(default="", description="数据库管理员密码")
+    db_user: str = Field(default="", description="账套连接 SQL 用户")
+    db_password: str = Field(default="", description="账套连接密码")
+    confirm_restore: bool = Field(default=False, description="恢复会覆盖或新建数据库。必须显式设为 true")
+    confirm_number: str = Field(default="", description="再次填写要恢复的数据中心编码，必须与 number 相同")
+
+
+class DeleteDataCenterInput(DataCenterRefInput):
+    dba_user: str = Field(default="", description="数据库管理员")
+    dba_password: str = Field(default="", description="数据库管理员密码")
+    confirm_delete: bool = Field(default=False, description="删除不可恢复。必须显式设为 true")
+    confirm_number: str = Field(default="", description="再次填写要删除的数据中心编码")
+
+
+class RegisterDataCenterInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    number: str = Field(..., description="要注册的数据中心编码")
+    name: str = Field(..., description="要注册的数据中心名称")
+    database_name: str = Field(..., description="已存在的业务库名")
+    database_server: str = Field(default="localhost", description="SQL Server 地址")
+    db_user: str = Field(default="", description="账套连接 SQL 用户")
+    db_password: str = Field(default="", description="账套连接密码")
+    run_task: bool = Field(default=True, description="是否启用执行计划")
+    confirm_high_privilege_user: bool = Field(default=False, description="连接用户是 sa 时必须设为 true")
+
+
+class UpgradeDataCenterInput(DataCenterRefInput):
+    confirm_upgrade: bool = Field(default=False, description="升级会改库并可能重启站点。必须显式设为 true 才执行")
+    confirm_number: str = Field(default="", description="再次填写要升级的数据中心编码")
+
+
+async def _mc_require_dc(params: DataCenterRefInput) -> dict:
+    if not params.number and not params.data_center_id:
+        raise RuntimeError("请提供 number 或 data_center_id")
+    return await _mc_resolve_dc(params.number, params.data_center_id)
+
+
+@mcp.tool(name="kingdee_get_data_center_by_number", annotations={"title": "按编码查数据中心", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_data_center_by_number(params: DataCenterNumberInput) -> str:
+    """按编码查询一个已注册数据中心。不返回数据库密码。"""
+    try:
+        data = await _mc_read("by_number", [params.number])
+        if not isinstance(data, dict):
+            return _fmt({"found": False, "number": params.number, "raw": data})
+        return _fmt({"found": True, "data_center": _mc_public_dc(data)})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_data_center_version", annotations={"title": "查数据中心版本", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_data_center_version(params: DataCenterRefInput) -> str:
+    """查询数据中心版本和补丁信息。"""
+    try:
+        dc = await _mc_require_dc(params)
+        data = await _mc_read("version", [dc["id"]])
+        return _fmt({"number": dc.get("number"), "id": dc.get("id"), "version": _mc_redact(data)})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_data_center_database", annotations={"title": "查数据中心业务库名", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_data_center_database(params: DataCenterRefInput) -> str:
+    """查询数据中心对应的业务库名。"""
+    try:
+        dc = await _mc_require_dc(params)
+        name = await _mc_read("database", [dc["id"]])
+        return _fmt({"number": dc.get("number"), "id": dc.get("id"), "database_name": name})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_data_center_db_status", annotations={"title": "查数据中心数据库连通", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_data_center_db_status(params: DataCenterRefInput) -> str:
+    """查询数据中心数据库是否连通。"""
+    try:
+        dc = await _mc_require_dc(params)
+        data = await _mc_read("db_status", [dc["id"]])
+        connected = None
+        message = ""
+        if isinstance(data, dict):
+            connected = str(data.get("ISCONNECTSUCCESS")).lower() == "true"
+            message = data.get("MESSAGE") or ""
+        return _fmt({"number": dc.get("number"), "id": dc.get("id"), "connected": connected, "message": message})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_data_center_run_task", annotations={"title": "查是否允许执行计划", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_data_center_run_task(params: DataCenterRefInput) -> str:
+    """查询数据中心是否允许执行计划。"""
+    try:
+        dc = await _mc_require_dc(params)
+        allowed = await _mc_read("run_task", [dc["id"]])
+        return _fmt({"number": dc.get("number"), "id": dc.get("id"), "allow_run_task": allowed})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_product_version", annotations={"title": "查产品版本", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_product_version(params: EmptyMcInput) -> str:
+    """查询管理中心产品版本。"""
+    try:
+        return _fmt({"product_version": await _mc_read("product", [])})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_installed_packages", annotations={"title": "查已安装补丁", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_installed_packages(params: DataCenterRefInput) -> str:
+    """查询指定数据中心已安装的补丁包。"""
+    try:
+        dc = await _mc_require_dc(params)
+        packages = await _mc_read("packages", [dc["id"]])
+        rows = packages if isinstance(packages, list) else []
+        return _fmt({
+            "number": dc.get("number"),
+            "id": dc.get("id"),
+            "count": len(rows),
+            "packages": [{"id": item.get("Id"), "version": item.get("Version")} for item in rows if isinstance(item, dict)],
+        })
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_env_version", annotations={"title": "查环境版本", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_env_version(params: EmptyMcInput) -> str:
+    """查询管理中心各站点版本。"""
+    try:
+        data = await _mc_read("env", [{}])
+        return _fmt({"sites": _mc_redact(data)})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_license_type", annotations={"title": "查许可类型", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_license_type(params: EmptyMcInput) -> str:
+    """查询当前许可类型。"""
+    try:
+        return _fmt(_mc_redact(await _mc_read("license", [])))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_check_license", annotations={"title": "查是否已导入许可", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_check_license(params: EmptyMcInput) -> str:
+    """查询管理中心是否已导入许可。"""
+    try:
+        return _fmt({"license_imported": await _mc_read("has_license", [])})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_health_assessment", annotations={"title": "查健康评估", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_health_assessment(params: EmptyMcInput) -> str:
+    """查询管理中心最近一次健康评估结果。"""
+    try:
+        return _fmt(_mc_redact(await _mc_read("health", [])))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_is_public_cloud", annotations={"title": "查是否公有云部署", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_is_public_cloud(params: EmptyMcInput) -> str:
+    """查询当前环境是否按公有云部署。"""
+    try:
+        return _fmt({"public_cloud": await _mc_read("public_cloud", [])})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_list_management_data_centers", annotations={"title": "列出管理中心自身账套", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_list_management_data_centers(params: EmptyMcInput) -> str:
+    """列出管理中心自身的数据中心，通常是编码 000。"""
+    try:
+        data = await _mc_read("management", [])
+        rows = [_mc_public_dc(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+        return _fmt({"count": len(rows), "data_centers": rows})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_get_log_db_info", annotations={"title": "查日志库信息", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_get_log_db_info(params: DataCenterRefInput) -> str:
+    """查询数据中心日志库的服务器和库名。密码字段会被去掉。"""
+    try:
+        dc = await _mc_require_dc(params)
+        data = await _mc_read("log_db", [dc["id"]])
+        return _fmt({"number": dc.get("number"), "id": dc.get("id"), "log_db": _mc_redact(data)})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_list_business_data_center_info", annotations={"title": "列出业务数据中心库信息", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_list_business_data_center_info(params: EmptyMcInput) -> str:
+    """列出业务数据中心的服务器和库名。密码字段会被去掉。"""
+    try:
+        data = await _mc_read("business_info", [{}])
+        rows = []
+        if isinstance(data, list):
+            for item in data:
+                if not isinstance(item, dict):
+                    continue
+                clean = _mc_redact(item)
+                rows.append({
+                    "id": clean.get("DataCenterID"),
+                    "number": clean.get("DataCenterNumber"),
+                    "database_name": clean.get("DatabaseEntity"),
+                    "server": clean.get("ServerInstance"),
+                    "user": clean.get("User"),
+                    "acct_type": clean.get("AcctType"),
+                })
+        return _fmt({"count": len(rows), "data_centers": rows})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_list_backup_logs", annotations={"title": "查备份日志", "readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def kingdee_list_backup_logs(params: EmptyMcInput) -> str:
+    """读取管理中心备份日志。需要 KINGDEE_MC_PASSWORD。"""
+    try:
+        async with _mc_client(60) as client:
+            await _mc_login(client)
+            service, page_id, loaded = await _mc_open_form(client, "BOS_BackupsLog", {"ArchiveView": "false"})
+            rows = _mc_grid(loaded, "FBackupDataCenterLog")
+        logs = []
+        for row in rows:
+            if isinstance(row, list):
+                logs.append({
+                    "number": row[4] if len(row) > 4 else None,
+                    "name": row[5] if len(row) > 5 else None,
+                    "backup_file_name": row[6] if len(row) > 6 else None,
+                    "server": row[8] if len(row) > 8 else None,
+                    "backup_path": row[9] if len(row) > 9 else None,
+                    "begin_time": row[10] if len(row) > 10 else None,
+                    "end_time": row[11] if len(row) > 11 else None,
+                    "description": row[12] if len(row) > 12 else None,
+                })
+            elif isinstance(row, dict):
+                logs.append(_mc_redact(row))
+        return _fmt({"count": len(logs), "logs": logs})
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_backup_data_center", annotations={"title": "备份数据中心", "readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
+async def kingdee_backup_data_center(params: BackupDataCenterInput) -> str:
+    """备份一个数据中心。需要管理中心登录和数据库管理员密码。备份目录不能是磁盘根目录。"""
+    dba_user, dba_password = _mc_dba(params.dba_user, params.dba_password)
+    if not dba_password:
+        return _fmt({"success": False, "error": "缺少数据库管理员密码。传入 dba_password 或设置 KINGDEE_MC_DBA_PASSWORD。"})
+    if len(params.backup_path.rstrip("\\/")) <= 2:
+        return _fmt({"success": False, "error": "备份路径不能是磁盘根目录"})
+    try:
+        dc = await _mc_require_dc(params)
+        os.makedirs(params.backup_path, exist_ok=True)
+        async with _mc_client(1800) as client:
+            await _mc_login(client)
+            service, page_id, loaded = await _mc_open_form(
+                client, "BOS_BackupDataCenter",
+                {"FShowAll": "true", "FDataCenterFilter": dc["id"]},
+            )
+            rows = _mc_grid(loaded, "FEntity_DataCenterList")
+            row = _mc_row_index(rows, str(dc.get("number") or ""), str(dc.get("id") or ""))
+            file_name = params.backup_file_name
+            if not file_name and isinstance(rows[row], list) and len(rows[row]) > 6:
+                file_name = str(rows[row][6])
+            updates = [
+                ("FSelected", True, row),
+                ("FBackupFilePath", params.backup_path, row),
+                ("FDBAUser", dba_user, row),
+                ("FDBAPwd", dba_password, row),
+            ]
+            if file_name:
+                updates.append(("FBackupFileName", file_name, row))
+            for key, value, row_index in updates:
+                updated = await _mc_form_call(client, service, page_id, "UpdateValue", [key, value, row_index, [{}]])
+                errors = _mc_errors(updated)
+                if errors:
+                    raise RuntimeError(f"写入 {key} 失败：" + "；".join(errors))
+            # 💡 REMEMBER: 备份按钮走 MainBarItemClick；ToolBarItemClick 返回空且不会开始备份
+            clicked = await _mc_form_call(client, service, page_id, "MainBarItemClick", ["tbDoBackup", [{}]])
+            errors = _mc_errors(clicked)
+            if errors:
+                raise RuntimeError("；".join(errors))
+            clicked = await _mc_confirm_payload(client, service, page_id, clicked, True)
+            target = os.path.join(params.backup_path, file_name) if file_name else ""
+            found = ""
+            for _ in range(90):
+                if target and (os.path.exists(target) or os.path.exists(target + ".bak")):
+                    found = target if os.path.exists(target) else target + ".bak"
+                    break
+                if os.path.isdir(params.backup_path):
+                    matches = [
+                        os.path.join(params.backup_path, name)
+                        for name in os.listdir(params.backup_path)
+                        if file_name and name.startswith(file_name)
+                    ]
+                    if matches:
+                        found = matches[0]
+                        break
+                await asyncio.sleep(5)
+            if not found:
+                return _fmt({
+                    "success": False,
+                    "error": "备份已提交，但目录里还没有备份文件",
+                    "number": dc.get("number"),
+                    "messages": _mc_messages(clicked),
+                })
+            return _fmt({
+                "success": True,
+                "number": dc.get("number"),
+                "id": dc.get("id"),
+                "backup_file": found,
+                "messages": _mc_messages(clicked),
+            })
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_restore_data_center", annotations={"title": "恢复数据中心", "readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
+async def kingdee_restore_data_center(params: RestoreDataCenterInput) -> str:
+    """从备份文件恢复 SQL Server 数据中心。必须 confirm_restore=true 且 confirm_number 与 number 相同。"""
+    if not params.confirm_restore or params.confirm_number != params.number:
+        return _fmt({"success": False, "error": "恢复会改数据库。请设置 confirm_restore=true，并让 confirm_number 等于 number。"})
+    dba_user, dba_password = _mc_dba(params.dba_user, params.dba_password)
+    db_user = params.db_user or os.getenv("MCP_SQLSERVER_USER") or ""
+    db_password = params.db_password or os.getenv("MCP_SQLSERVER_PASSWORD") or ""
+    if not dba_password or not db_user or not db_password:
+        return _fmt({"success": False, "error": "缺少数据库管理员密码或账套连接用户密码。"})
+    if not os.path.isfile(params.backup_file):
+        return _fmt({"success": False, "error": f"备份文件不存在: {params.backup_file}"})
+    try:
+        async with _mc_client(1800) as client:
+            await _mc_login(client)
+            service, page_id, loaded = await _mc_open_form(client, "BOS_RestoreSqlServerDataCenter")
+            await _mc_ack_notices(client, loaded)
+            fields = [
+                ("FDatabaseserver", params.database_server),
+                ("FAuthenticate", "SqlServer"),
+                ("FDBAUser", dba_user),
+                ("FDBAPwd", dba_password),
+                ("FSQLServerUser", db_user),
+                ("FPwd", db_password),
+                ("FDBBackupFile", params.backup_file),
+                ("FNumber", params.number),
+                ("FName", params.name),
+            ]
+            if params.database_name:
+                fields.append(("FDatabaseName", params.database_name))
+            for key, value in fields:
+                updated = await _mc_form_call(client, service, page_id, "UpdateValue", [key, value, -1, [{}]])
+                errors = _mc_errors(updated)
+                if errors:
+                    raise RuntimeError(f"写入 {key} 失败：" + "；".join(errors))
+            clicked = await _mc_form_call(
+                client, service, page_id, "ButtonClick",
+                ["FRestore", "", [{}, *[_mc_change(key, value) for key, value in fields]]],
+            )
+            errors = _mc_errors(clicked)
+            if errors:
+                raise RuntimeError("；".join(errors))
+            clicked = await _mc_confirm_payload(client, service, page_id, clicked, True)
+            match = None
+            for _ in range(90):
+                rows = await _mc_list_data_centers(client)
+                match = next((row for row in rows if str(row.get("number")) == params.number), None)
+                if match:
+                    break
+                await asyncio.sleep(10)
+            return _fmt({
+                "success": bool(match),
+                "number": params.number,
+                "id": match.get("id") if match else None,
+                "messages": _mc_messages(clicked),
+                "error": None if match else "恢复已提交，但列表里还没有这个数据中心",
+            })
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_delete_data_center", annotations={"title": "删除数据中心", "readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
+async def kingdee_delete_data_center(params: DeleteDataCenterInput) -> str:
+    """删除数据中心及其数据库。必须 confirm_delete=true 且 confirm_number 与账套编码相同。删除前应先备份。"""
+    try:
+        dc = await _mc_require_dc(params)
+    except Exception as e:
+        return _err(e)
+    if not params.confirm_delete or params.confirm_number != str(dc.get("number")):
+        return _fmt({"success": False, "error": "删除不可恢复。请设置 confirm_delete=true，并让 confirm_number 等于数据中心编码。"})
+    dba_user, dba_password = _mc_dba(params.dba_user, params.dba_password)
+    if not dba_password:
+        return _fmt({"success": False, "error": "缺少数据库管理员密码。"})
+    try:
+        async with _mc_client(600) as client:
+            await _mc_login(client)
+            service, page_id, loaded = await _mc_open_form(
+                client, "BOS_DeleteDataCenter",
+                {"FDataCenterFilter": dc["id"], "FDatacenterID": dc["id"]},
+            )
+            rows = _mc_grid(loaded, "FEntity")
+            row = _mc_row_index(rows, str(dc.get("number") or ""), str(dc.get("id") or ""))
+            for key, value in (("FSelected", True), ("FDBAUSER", dba_user), ("FDBAPDW", dba_password)):
+                updated = await _mc_form_call(client, service, page_id, "UpdateValue", [key, value, row if key == "FSelected" else -1, [{}]])
+                errors = _mc_errors(updated)
+                if errors:
+                    raise RuntimeError(f"写入 {key} 失败：" + "；".join(errors))
+            clicked = await _mc_form_call(client, service, page_id, "MainBarItemClick", ["tbDelete", [{}]])
+            errors = _mc_errors(clicked)
+            if errors:
+                raise RuntimeError("；".join(errors))
+            clicked = await _mc_confirm_payload(client, service, page_id, clicked, True)
+            remaining = await _mc_list_data_centers(client)
+            gone = all(str(item.get("number")) != str(dc.get("number")) for item in remaining)
+            return _fmt({
+                "success": gone,
+                "number": dc.get("number"),
+                "messages": _mc_messages(clicked),
+                "error": None if gone else "删除已提交，但列表里仍有这个数据中心",
+            })
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_register_data_center", annotations={"title": "注册已有 SQL Server 数据中心", "readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
+async def kingdee_register_data_center(params: RegisterDataCenterInput) -> str:
+    """把已有 SQL Server 业务库注册成数据中心。需要管理中心登录。"""
+    db_user = params.db_user or os.getenv("MCP_SQLSERVER_USER") or ""
+    db_password = params.db_password or os.getenv("MCP_SQLSERVER_PASSWORD") or ""
+    if not db_user or not db_password:
+        return _fmt({"success": False, "error": "缺少账套连接的 SQL 用户和密码。"})
+    if db_user.lower() == "sa" and not params.confirm_high_privilege_user:
+        return _fmt({"success": False, "error": "账套连接用户是 sa。改用低权限用户，或设置 confirm_high_privilege_user=true。"})
+    try:
+        async with _mc_client(300) as client:
+            await _mc_login(client)
+            existing = await _mc_list_data_centers(client)
+            if any(str(row.get("number")) == params.number for row in existing):
+                return _fmt({"success": False, "error": f"数据中心编码 {params.number} 已存在"})
+            # 💡 REMEMBER: 注册表单 OnInitialize 用 Enum.Parse 读 CreateType，缺这个参数会报 Value cannot be null
+            service, page_id, loaded = await _mc_open_form(
+                client, "BOS_RegisterSqlServerDataCenter", {"CreateType": "Register"},
+            )
+            await _mc_ack_notices(client, loaded)
+            fields = [
+                ("FDatabaseserver", params.database_server),
+                ("FAuthenticate", "SqlServer"),
+                ("FSQLServerUser", db_user),
+                ("FPwd", db_password),
+                ("FDatabaseName", params.database_name),
+                ("FNumber", params.number),
+                ("FName", params.name),
+                ("FRunTask", params.run_task),
+            ]
+            for key, value in fields:
+                updated = await _mc_form_call(client, service, page_id, "UpdateValue", [key, value, -1, [{}]])
+                errors = _mc_errors(updated)
+                if errors:
+                    raise RuntimeError(f"写入 {key} 失败：" + "；".join(errors))
+            clicked = await _mc_form_call(
+                client, service, page_id, "ButtonClick",
+                ["FOK", "", [{}, *[_mc_change(key, value) for key, value in fields]]],
+            )
+            warnings = _mc_warnings(clicked)
+            if warnings and not params.confirm_high_privilege_user and any("sa" in str(item.get("msg") or "").lower() for item in warnings):
+                return _fmt({"success": False, "error": warnings[0].get("msg"), "need_confirm": True})
+            errors = _mc_errors(clicked)
+            if errors:
+                raise RuntimeError("；".join(errors))
+            clicked = await _mc_confirm_payload(client, service, page_id, clicked, True)
+            match = None
+            for _ in range(30):
+                rows = await _mc_list_data_centers(client)
+                match = next((row for row in rows if str(row.get("number")) == params.number), None)
+                if match:
+                    break
+                await asyncio.sleep(5)
+            return _fmt({
+                "success": bool(match),
+                "number": params.number,
+                "id": match.get("id") if match else None,
+                "messages": _mc_messages(clicked),
+                "error": None if match else "注册已提交，但列表里还没有这个数据中心",
+            })
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool(name="kingdee_upgrade_data_center", annotations={"title": "升级数据中心", "readOnlyHint": False, "destructiveHint": True, "idempotentHint": False, "openWorldHint": True})
+async def kingdee_upgrade_data_center(params: UpgradeDataCenterInput) -> str:
+    """打开升级向导。未确认时只返回检查结果和待升级包；confirm_upgrade=true 且 confirm_number 匹配时才执行升级。"""
+    try:
+        dc = await _mc_require_dc(params)
+        async with _mc_client(1800) as client:
+            await _mc_login(client)
+            # 💡 REMEMBER: 升级向导 BeforeBindData 读取 FDatacenterID 和 DataCenterNum，缺了会报 Value cannot be null
+            service, page_id, loaded = await _mc_open_form(
+                client, "BOS_UpgradeDataCenter",
+                {"FDatacenterID": dc["id"], "DataCenterNum": dc.get("number")},
+            )
+            preview = {
+                "number": dc.get("number"),
+                "id": dc.get("id"),
+                "packages": _mc_grid(loaded, "FEntityPkg"),
+                "checks": _mc_grid(loaded, "FEntityCheckRet"),
+                "messages": _mc_messages(loaded),
+            }
+            if not params.confirm_upgrade or params.confirm_number != str(dc.get("number")):
+                preview["success"] = False
+                preview["error"] = "尚未执行升级。确认后设置 confirm_upgrade=true，并让 confirm_number 等于数据中心编码。"
+                return _fmt(preview)
+            finished = await _mc_form_call(client, service, page_id, "ButtonClick", ["FFinish", "", [{}]])
+            errors = _mc_errors(finished)
+            if errors:
+                raise RuntimeError("；".join(errors))
+            finished = await _mc_confirm_payload(client, service, page_id, finished, True)
+            preview["success"] = True
+            preview["messages"] = _mc_messages(finished)
+            return _fmt(preview)
+    except Exception as e:
+        return _err(e)
 
 
 def main():
